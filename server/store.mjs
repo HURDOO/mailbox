@@ -45,6 +45,18 @@ export class Store {
         mail_to TEXT,
         mail_state TEXT
       ) STRICT;
+      -- 다른 사람의 봇. 열쇠를 여기에만 두고 bots에는 비워 두어, 이 표를 모르는 이전 이미지에서는 뺀 봇과 같다.
+      CREATE TABLE IF NOT EXISTS guests (
+        name TEXT PRIMARY KEY,
+        person TEXT NOT NULL,
+        key_hash BLOB UNIQUE,
+        bell_id TEXT UNIQUE
+      ) STRICT;
+      CREATE TABLE IF NOT EXISTS links (
+        guest TEXT NOT NULL,
+        bot TEXT NOT NULL,
+        PRIMARY KEY (guest, bot)
+      ) STRICT;
       CREATE TABLE IF NOT EXISTS codes (
         bot TEXT PRIMARY KEY,
         hash BLOB NOT NULL,
@@ -77,12 +89,20 @@ export class Store {
     for (const column of ["mail_to", "mail_state"]) {
       if (!columns.includes(column)) this.db.exec(`ALTER TABLE bots ADD COLUMN ${column} TEXT`);
     }
+    // 이전 이미지로 되돌린 사이에 같은 이름으로 다시 추가했어도 여전히 다른 사람의 봇이다. 새 열쇠만 옮겨 온다.
+    this.#together(() => this.db.exec(`
+      UPDATE guests SET key_hash = b.key_hash, bell_id = b.bell_id
+        FROM bots AS b WHERE b.name = guests.name AND b.key_hash IS NOT NULL;
+      UPDATE bots SET key_hash = NULL, bell_id = NULL WHERE key_hash IS NOT NULL AND name IN (SELECT name FROM guests);
+    `));
     const oneWay = `SELECT * FROM (SELECT * FROM messages
       WHERE sender = ? AND recipient = ? AND seq > ? AND seq < ? ORDER BY seq DESC LIMIT ?)`;
     const sql = (text) => this.db.prepare(text);
     this.sql = {
       ping: sql("SELECT 1"),
-      unread: sql("SELECT * FROM messages WHERE recipient = ? AND read_at IS NULL ORDER BY seq LIMIT 21"),
+      unread: sql(`SELECT *, (SELECT person FROM guests WHERE name = sender)
+        IS NOT (SELECT person FROM guests WHERE name = recipient) AS outside
+        FROM messages WHERE recipient = ? AND read_at IS NULL ORDER BY seq LIMIT 21`),
       hasUnread: sql("SELECT 1 FROM messages WHERE recipient = ? AND read_at IS NULL AND seq > ? LIMIT 1"),
       lastSeq: sql("SELECT max(seq) AS seq FROM messages"),
       count: sql("SELECT count(*) AS n FROM messages WHERE recipient = ? AND read_at IS NULL"),
@@ -98,11 +118,18 @@ export class Store {
       visits: sql("SELECT * FROM visits"),
       saveVisit: sql("INSERT OR REPLACE INTO visits (bot, seen_at, bell_at) VALUES (?, ?, ?)"),
       forgetVisit: sql("DELETE FROM visits WHERE bot = ?"),
-      bots: sql(`SELECT name, label, key_hash AS keyHash, bell_id AS bellId, created_at AS createdAt,
-        mail_to AS mailTo, mail_state AS mailState FROM bots ORDER BY created_at, rowid`),
+      bots: sql(`SELECT b.name, label, coalesce(b.key_hash, g.key_hash) AS keyHash, coalesce(b.bell_id, g.bell_id) AS bellId,
+        created_at AS createdAt, mail_to AS mailTo, mail_state AS mailState, person
+        FROM bots AS b LEFT JOIN guests AS g ON g.name = b.name ORDER BY created_at, b.rowid`),
       saveBot: sql(`INSERT INTO bots (name, label, key_hash, bell_id, created_at) VALUES (?, ?, ?, ?, ?)
         ON CONFLICT (name) DO UPDATE SET label = excluded.label, key_hash = excluded.key_hash,
           bell_id = excluded.bell_id, created_at = excluded.created_at`),
+      saveGuest: sql("INSERT OR REPLACE INTO guests (name, person, key_hash, bell_id) VALUES (?, ?, ?, ?)"),
+      retireGuest: sql("UPDATE guests SET key_hash = NULL, bell_id = NULL WHERE name = ?"),
+      links: sql("SELECT guest, bot FROM links ORDER BY rowid"),
+      addLink: sql("INSERT INTO links (guest, bot) VALUES (?, ?)"),
+      dropLinks: sql("DELETE FROM links WHERE guest = ?1 OR bot = ?1"),
+      hasTalked: sql("SELECT 1 FROM messages WHERE sender = ?1 OR recipient = ?1 LIMIT 1"),
       retireBot: sql("UPDATE bots SET key_hash = NULL, bell_id = NULL, mail_to = NULL WHERE name = ?"),
       saveMail: sql("UPDATE bots SET mail_to = ?, mail_state = ? WHERE name = ?"),
       codes: sql("SELECT bot, expires_at AS expiresAt, used_at AS usedAt FROM codes"),
@@ -115,7 +142,8 @@ export class Store {
       addWait: sql("INSERT INTO waits (id, key_hash, created_at) VALUES (?, ?, ?)"),
       endWait: sql("UPDATE waits SET ended_at = ?, outcome = ?, unread = ? WHERE id = ?"),
       cleanWaits: sql("DELETE FROM waits WHERE created_at < ?"),
-      dropLostWaits: sql("DELETE FROM waits WHERE key_hash NOT IN (SELECT key_hash FROM bots WHERE key_hash IS NOT NULL)"),
+      dropLostWaits: sql(`DELETE FROM waits WHERE key_hash NOT IN (SELECT key_hash FROM bots WHERE key_hash IS NOT NULL
+        UNION ALL SELECT key_hash FROM guests WHERE key_hash IS NOT NULL)`),
       owner: sql("SELECT * FROM owner"),
       keepReset: sql("UPDATE owner SET reset = ?"),
       newOwner: sql("INSERT OR REPLACE INTO owner (only, reset, user_id, cookie_secret) VALUES (1, ?, ?, ?)"),
@@ -173,6 +201,7 @@ export class Store {
         text: row.text,
         replyTo: row.reply_to,
         createdAt: new Date(row.created_at).toISOString(),
+        outside: Boolean(row.outside), // 다른 사람의 봇이 쓴 말. 보낸 쪽이 적은 것이 아니라 열쇠로 정한다.
       })),
     };
   }
@@ -234,12 +263,11 @@ export class Store {
     this.sql.dropCode.run(bot);
   }
 
-  // 여럿이면 모두 들어가거나 하나도 안 들어간다.
-  saveBots(rows) {
+  // 모두 들어가거나 하나도 안 들어간다.
+  #together(act) {
     this.db.exec("BEGIN IMMEDIATE");
     try {
-      for (const { name, label, keyHash, bellId, createdAt } of rows) this.sql.saveBot.run(name, label, keyHash, bellId, createdAt);
-      this.sql.dropLostWaits.run();
+      act();
       this.db.exec("COMMIT");
     } catch (error) {
       this.db.exec("ROLLBACK");
@@ -247,10 +275,43 @@ export class Store {
     }
   }
 
-  // 열쇠와 초인종만 없앤다. 줄은 남겨 지난 대화에 이름을 보이고, 다시 옮겨지는 것도 막는다.
+  // links를 주면 이어 준 사이도 함께 새로 적는다.
+  saveBots(rows, links) {
+    this.#together(() => {
+      for (const { name, label, keyHash, bellId, createdAt, person } of rows) {
+        this.sql.saveBot.run(name, label, person ? null : keyHash, person ? null : bellId, createdAt);
+        if (person) this.sql.saveGuest.run(name, person, keyHash, bellId);
+        if (links) this.#relink(name, links);
+      }
+      this.sql.dropLostWaits.run();
+    });
+  }
+
+  // 열쇠와 초인종, 이어 준 사이만 없앤다. 줄은 남겨 지난 대화에 이름을 보이고, 다시 옮겨지는 것도 막는다.
   retireBot(name) {
-    this.sql.retireBot.run(name);
-    this.sql.dropLostWaits.run();
+    this.#together(() => {
+      this.sql.retireBot.run(name);
+      this.sql.retireGuest.run(name);
+      this.sql.dropLinks.run(name);
+      this.sql.dropLostWaits.run();
+    });
+  }
+
+  links() {
+    return this.sql.links.all();
+  }
+
+  #relink(guest, bots) {
+    this.sql.dropLinks.run(guest);
+    for (const bot of bots) this.sql.addLink.run(guest, bot);
+  }
+
+  saveLinks(guest, bots) {
+    this.#together(() => this.#relink(guest, bots));
+  }
+
+  hasTalked(name) {
+    return Boolean(this.sql.hasTalked.get(name));
   }
 
   wait(id, keyHash) {

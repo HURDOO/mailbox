@@ -334,7 +334,7 @@ test("붙들고 있는 화면은 새 말, 읽음, 초인종에 바로 풀린다"
 test("봇 상태: 마지막으로 온 때와 초인종", async (t) => {
   const { muse, view, call, clock } = await startWithOwner(t);
   const status = async () => (await view()).body.bots.find(({ name }) => name === "muse");
-  assert.deepEqual({ ...(await status()), createdAt: 0 }, { name: "muse", label: "뮤즈", createdAt: 0, seenAt: null, bellAt: null, waiting: false, unread: 0, mail: null, code: null });
+  assert.deepEqual({ ...(await status()), createdAt: 0 }, { name: "muse", label: "뮤즈", createdAt: 0, seenAt: null, bellAt: null, waiting: false, unread: 0, mail: null, code: null, person: null, links: [] });
   const bell = await muse.bell();
   assert.ok(Math.abs((await status()).seenAt - Date.now()) < 2000);
   assert.equal((await status()).bellAt, null);

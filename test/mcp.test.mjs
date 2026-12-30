@@ -42,7 +42,7 @@ test("MCP: 도구 넷으로 보내고, 읽고, 답하고, 읽음 처리한다", 
   }
   const sent = await mcp.tool("send_message", { to: "naru", text: "답", replyTo: id, clientId: "c1", from: "pickle" });
   assert.equal(sent.failed, false);
-  assert.deepEqual((await naru.read()).body.messages, [{ ...sent.value, from: "muse", text: "답", replyTo: id }]);
+  assert.deepEqual((await naru.read()).body.messages, [{ ...sent.value, from: "muse", text: "답", replyTo: id, outside: false }]);
   assert.deepEqual(await mcp.tool("send_message", { to: "naru", text: "답", replyTo: id, clientId: "c1" }),
     { failed: false, value: { ...sent.value, duplicate: true } });
   assert.deepEqual(await mcp.tool("ack_messages", { ids: [id] }), { failed: false, value: { acked: [id] } });

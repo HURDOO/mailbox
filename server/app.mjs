@@ -153,12 +153,16 @@ export function createApp(config, { now = Date.now, log = console.log, google, m
 
   // 봇이 하는 일 넷. /api/와 /mcp가 같은 것을 쓴다. 누구인지는 열쇠로 정해 넘긴다.
   const actions = {
-    me: (bot) => ({
-      name: bot.name,
-      peers: bots.list().map(({ name }) => name).filter((name) => name !== bot.name),
-      unread: store.unreadCount(bot.name),
-      bell: `${config.baseUrl}/bell/${bot.bellId}`,
-    }),
+    me(bot) {
+      const peers = bots.peersOf(bot);
+      return {
+        name: bot.name,
+        peers: peers.map(({ name }) => name),
+        outsidePeers: peers.filter(({ person }) => person !== bot.person).map(({ name }) => name), // 다른 사람의 봇
+        unread: store.unreadCount(bot.name),
+        bell: `${config.baseUrl}/bell/${bot.bellId}`,
+      };
+    },
 
     read(bot) {
       const { messages, upTo, more } = store.unread(bot.name);
@@ -166,16 +170,18 @@ export function createApp(config, { now = Date.now, log = console.log, google, m
       return { messages };
     },
 
-    send({ name }, input) {
+    send(bot, input) {
       const message = checkMessage(input);
-      if (message.to === name || !bots.has(message.to)) throw new HttpError(404, "unknown_bot");
-      const result = store.send(name, message);
+      // 보이지 않는 상대는 없는 상대와 같다. 다른 무엇보다 먼저 보아 뒤의 오류로도 드러나지 않게 한다.
+      const peer = bots.peer(bot, message.to);
+      if (!peer) throw new HttpError(404, "unknown_bot");
+      const result = store.send(bot.name, message);
       if (result.error === "too_many_messages") throw tooMany(result.error, result.retryAt);
       if (result.error === "client_id_reused") throw new HttpError(409, result.error);
       if (result.error) throw new HttpError(400, result.error);
       const sent = { id: result.id, createdAt: new Date(result.createdAt).toISOString() };
       if (result.duplicate) return { ...sent, duplicate: true };
-      release(bots.get(message.to));
+      release(peer);
       changed();
       // 답을 붙들지 않는다. 읽기를 기다리던 봇은 그 전에 읽어 가므로 메일을 받지 않는다.
       setImmediate(() => mailer.check());
@@ -324,7 +330,7 @@ export function createApp(config, { now = Date.now, log = console.log, google, m
   };
 
   function checkResult(result) {
-    if (result.error) throw new HttpError({ unknown_bot: 404, name_taken: 409, label_taken: 409 }[result.error] ?? 400, result.error);
+    if (result.error) throw new HttpError({ unknown_bot: 404, name_taken: 409, label_taken: 409, name_used: 409 }[result.error] ?? 400, result.error);
     return result;
   }
 
@@ -346,6 +352,12 @@ export function createApp(config, { now = Date.now, log = console.log, google, m
     changed();
     mailer.check();
     return [200, { label: bot.label, ...(bot.mail.to && gmail && { guide: mailChangeGuide(bot, gmail.from) }) }];
+  }
+
+  function changeLinks({ name, links }) {
+    checkResult(bots.setLinks(name, links));
+    changed();
+    return [200, { ok: true }];
   }
 
   async function testMail({ name }) {
@@ -401,6 +413,7 @@ export function createApp(config, { now = Date.now, log = console.log, google, m
     "POST /bots": ({ req, context }) => manage(req, context, (input) => answerKey(bots.add(input), 201, false)),
     "POST /bots/key": ({ req, context }) => manage(req, context, ({ name, code }) => answerKey(code ? bots.issueCode(name) : bots.renew(name), 200, true)),
     "POST /bots/remove": ({ req, context }) => manage(req, context, ({ name }) => answerKey(bots.remove(name), 200)),
+    "POST /bots/links": ({ req, context }) => manage(req, context, changeLinks),
     "POST /bots/mail": ({ req, context }) => manage(req, context, changeMail),
     "POST /bots/mail/test": ({ req, context }) => manage(req, context, testMail),
 
@@ -420,11 +433,13 @@ export function createApp(config, { now = Date.now, log = console.log, google, m
         now: now(),
         mail: { from: gmail?.from ?? null, problem: config.gmail.problem ?? null },
         bots: bots.list().map((bot) => {
-          const { name, label, createdAt, seenAt, bellAt, mail } = bot;
+          const { name, label, createdAt, seenAt, bellAt, mail, person } = bot;
           return {
             name, label, createdAt, seenAt, bellAt, waiting: isWaiting(bot), unread: store.unreadCount(name),
             mail: mail.to && { to: mail.to, sentAt: mail.sentAt, problem: mailer.limited(mail) ? "limit" : mail.problem },
             code: codes.get(name) ?? null,
+            person, // 다른 사람의 봇이면 그 사람을 부르는 이름. 이 화면에만 나간다.
+            links: bots.peersOf(bot).filter((peer) => peer.person !== person).map((peer) => peer.name),
           };
         }),
         names: bots.names(), // 뺀 봇의 이름도 들어 있다

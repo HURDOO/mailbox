@@ -16,7 +16,7 @@ test("보내고, 읽고, 답하고, 읽음 처리한다", async (t) => {
   assert.equal(sent.status, 201);
   const inbox = await muse.read();
   assert.deepEqual(inbox.body.messages, [
-    { id: sent.body.id, from: "naru", text: "안녕 👋", replyTo: null, createdAt: sent.body.createdAt },
+    { id: sent.body.id, from: "naru", text: "안녕 👋", replyTo: null, createdAt: sent.body.createdAt, outside: false },
   ]);
   assert.equal((await muse.read()).body.messages.length, 1, "읽기만 해서는 사라지지 않는다");
   assert.equal((await muse.send("naru", "답", { replyTo: sent.body.id })).status, 201);
@@ -30,7 +30,7 @@ test("내 정보", async (t) => {
   const { naru, muse } = await start(t, { env: { APP_BASE_URL: "https://mailbox.example/" } });
   await naru.send("muse", "하나");
   const { body } = await muse.me();
-  assert.deepEqual({ ...body, bell: null }, { name: "muse", peers: ["naru", "pickle"], unread: 1, bell: null });
+  assert.deepEqual({ ...body, bell: null }, { name: "muse", peers: ["naru", "pickle"], outsidePeers: [], unread: 1, bell: null });
   assert.match(body.bell, /^https:\/\/mailbox\.example\/bell\/[\w-]{32}$/);
   assert.notEqual(body.bell, (await naru.me()).body.bell);
   assert.ok(!body.bell.includes(muse.key));

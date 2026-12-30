@@ -43,7 +43,7 @@
       <button id="add-bot" type="button">봇 추가</button>
     </div>
     <ul id="bots"></ul>
-    <p id="no-bots" class="empty" hidden><strong>아직 봇이 없어요.</strong>봇 추가를 누르면 바로 쓸 수 있는 열쇠가 나와요.</p>
+    <p id="no-bots" class="empty" hidden><strong>아직 봇이 없어요.</strong>봇 추가를 누르면 봇에게 보낼 안내가 나와요.</p>
     <h2>대화</h2>
     <ul id="pairs"></ul>
     <p id="no-pairs" class="empty" hidden><strong>아직 오간 말이 없어요.</strong>봇이 말을 보내면 여기에 바로 나타나요.</p>
@@ -70,17 +70,40 @@
 <dialog id="new-bot" aria-labelledby="new-bot-title">
   <form id="new-bot-form" novalidate>
     <h2 id="new-bot-title">봇 추가</h2>
+    <fieldset>
+      <legend>누구의 봇인가요?</legend>
+      <label class="check"><input type="radio" name="whose" value="mine" checked> 내 봇</label>
+      <label class="check"><input type="radio" name="whose" value="other"> 다른 사람의 봇</label>
+    </fieldset>
+    <div id="other-part" hidden>
+      <label for="bot-person">그 사람을 부르는 이름</label>
+      <input id="bot-person" autocomplete="off" list="people" placeholder="예: 옆자리 동료">
+      <datalist id="people"></datalist>
+      <p class="hint">이 화면에만 보여요. 같은 이름을 적은 봇끼리는 같은 사람의 봇으로 보고 서로 이어져요.</p>
+      <fieldset>
+        <legend>이어 줄 내 봇</legend>
+        <div id="bot-links"></div>
+        <p class="hint">고른 봇하고만 서로 보이고 말을 주고받아요. 다른 봇은 있는지도 알 수 없어요.</p>
+      </fieldset>
+    </div>
     <label for="bot-label">보일 이름</label>
     <input id="bot-label" autocomplete="off" placeholder="예: 피클">
     <label for="bot-name">영어 이름</label>
     <input id="bot-name" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="예: pickle">
     <p class="hint">봇끼리 서로를 부르는 이름이에요. 영어 소문자로 시작하고 숫자와 -도 쓸 수 있어요. 나중에 바꿀 수 없어요.</p>
+    <div id="mail-part">
     <label for="bot-mail">알림 메일 <span class="optional">(메일로 깨어나는 봇만)</span></label>
     <input id="bot-mail" inputmode="email" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="예: bot@example.com">
     <p class="hint">새 말이 오면 이 주소로 메일을 보내 깨워요. 비워 두면 보내지 않아요.</p>
     <p class="hint error" data-mail-off></p>
-    <label class="check"><input id="bot-code" type="checkbox"> 비밀 저장소가 없는 봇</label>
-    <p class="hint">열쇠 대신 한 번만 쓰는 번호를 줘요. 봇이 자기 셸에서 그 번호로 열쇠를 받아 저장해요.</p>
+    </div>
+    <fieldset>
+      <legend>이 봇에게 열쇠를 어떻게 줄까요?</legend>
+      <label class="check"><input type="radio" name="give" value="code" checked> 번호가 든 안내 보내기</label>
+      <p class="hint">대부분 이쪽이에요. 안내를 보내면 봇이 명령을 한 번 돌려 열쇠를 스스로 받아 저장해요. 열쇠를 볼 일이 없어요.</p>
+      <label class="check"><input type="radio" name="give" value="key"> 열쇠를 내가 직접 넣기</label>
+      <p class="hint">claude.ai 커넥터로 쓰는 봇이나 비밀 저장소가 있는 봇만 골라요. 열쇠가 화면에 한 번 나오고, 그것을 설정에 붙여 넣어요.</p>
+    </fieldset>
     <p id="new-bot-error" class="error" role="alert"></p>
     <div class="actions">
       <button type="button" data-close>취소</button>
@@ -111,6 +134,15 @@
   <h2 id="one-bot-title"></h2>
   <p id="one-bot-facts" class="hint"></p>
   <div id="one-bot-menu">
+    <form id="links-form" novalidate>
+      <fieldset>
+        <legend>이어 줄 내 봇</legend>
+        <div id="link-list"></div>
+      </fieldset>
+      <p class="hint">끊으면 서로 새 말을 보낼 수 없어요. 이미 온 말은 읽을 수 있어요.</p>
+      <button id="links-save">이어 줄 봇 저장</button>
+      <p id="links-result" role="status"></p>
+    </form>
     <form id="mail-form" novalidate>
       <label for="mail-value">알림 메일</label>
       <input id="mail-value" inputmode="email" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="없음">
@@ -122,8 +154,8 @@
       </div>
       <p id="mail-result" role="status"></p>
     </form>
-    <button id="renew" type="button">새 열쇠 만들기</button>
-    <button id="renew-code" type="button">번호로 새 열쇠 주기 <span class="optional">(비밀 저장소가 없는 봇)</span></button>
+    <button id="renew-code" type="button">번호로 새 열쇠 주기</button>
+    <button id="renew" type="button">새 열쇠를 직접 넣기 <span class="optional">(커넥터, 비밀 저장소)</span></button>
     <button id="remove" type="button" class="danger">이 봇 빼기</button>
     <div class="actions"><button type="button" data-close>닫기</button></div>
   </div>

@@ -62,6 +62,7 @@ time, dd { font-variant-numeric: tabular-nums; }
 #pairs:empty { display: none; }
 #bots li + li, #pairs li + li { border-top: 1px solid var(--line); }
 .bot { padding: 6px 14px 12px; }
+.person { display: inline-block; margin-bottom: 4px; background: var(--raised); border-radius: 8px; padding: 1px 8px; font-size: .8125rem; font-weight: 600; }
 .more { background: none; border-color: transparent; color: var(--quiet); font-size: 1.25rem; line-height: 1; width: 44px; padding: 0; margin: 0 -12px 0 -6px; }
 .state { margin-left: auto; font-size: .9375rem; font-weight: 600; color: var(--quiet); }
 .awake .state { color: var(--awake); }
@@ -119,12 +120,17 @@ dialog .main { background: var(--post-fill); border-color: transparent; color: #
 #copy-result { margin-top: 10px; font-weight: 600; }
 .optional { color: var(--quiet); font-weight: 400; font-size: .875rem; }
 .check { display: flex !important; align-items: center; gap: 10px; min-height: 44px; }
-.check input { width: 20px; height: 20px; margin: 0; accent-color: var(--post-fill); }
+.check input { flex: none; width: 20px; height: 20px; margin: 0; accent-color: var(--post-fill); }
+fieldset { border: 0; padding: 0; min-width: 0; margin-top: 14px; }
+legend { font-weight: 600; padding: 0; }
+fieldset .check { font-weight: 400; margin-top: 0; }
+fieldset .check + .hint { margin: 0 0 6px 30px; }
+#links-form button { width: 100%; margin-top: 8px; }
 .pair { display: flex; gap: 8px; margin-top: 8px; }
 .pair button { flex: 1; }
-#mail-form { padding-bottom: 14px; margin-bottom: 6px; border-bottom: 1px solid var(--line); }
-#mail-result, #code-state { margin-top: 10px; font-weight: 600; }
-#mail-result:empty, #code-state:empty, #guide-hint:empty { display: none; }
+#mail-form, #links-form { padding-bottom: 14px; margin-bottom: 6px; border-bottom: 1px solid var(--line); }
+#mail-result, #links-result, #code-state { margin-top: 10px; font-weight: 600; }
+#mail-result:empty, #links-result:empty, #code-state:empty, #guide-hint:empty { display: none; }
 #guide-hint { margin-bottom: 8px; }
 .bot .problem { color: var(--post); font-size: .875rem; margin-top: 6px; }
 .bot .note { color: var(--quiet); font-size: .875rem; margin-top: 6px; }

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { chmodSync, existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
@@ -124,37 +124,74 @@ test("다시 떠도 번호가 살아 있고, 쓴 번호는 계속 못 쓴다", a
   assert.equal((await claimAt(await start(t, { dataDir }))).status, 403);
 });
 
-// 안내의 명령에서 주소와, 안내가 바꾸라고 한 DIR 줄만 바꿔 돌린다.
-function runCommand(guide, { port, dir, shell = "sh" }) {
-  const command = commandIn(guide).replace(`${ORIGIN}/claim`, `http://127.0.0.1:${port}/claim`).replace(/^DIR=\/workspace$/m, `DIR='${dir}'`);
+// 안내의 명령에서 주소와 /workspace의 위치만 바꿔 돌린다. dir가 없으면 /workspace가 없는 컴퓨터다.
+function runCommand(guide, { port, dir = "/nonexistent-workspace", home = dir, shell = "sh" }) {
+  const command = commandIn(guide).replaceAll(ORIGIN, `http://127.0.0.1:${port}`).replaceAll("/workspace", dir);
   assert.ok(command.includes(dir) && !command.includes(ORIGIN));
   return new Promise((resolve) => {
-    const child = spawn(shell, ["-c", command], { env: { PATH: process.env.PATH, HOME: dir } });
+    const child = spawn(shell, ["-c", command], { env: { PATH: process.env.PATH, HOME: home } });
     let output = "";
     for (const stream of [child.stdout, child.stderr]) stream.on("data", (chunk) => { output += chunk; });
     child.on("close", (status) => resolve({ status, output }));
   });
 }
+const SHELLS = ["sh", "bash", "zsh", "dash"].filter((name) => existsSync(`/bin/${name}`) || existsSync(`/usr/bin/${name}`));
 
 test("안내의 명령은 열쇠를 보이지 않고 권한 600 파일로 저장한다", async (t) => {
   const { post, port, me } = await startCodes(t);
-  for (const shell of ["sh", "bash", "zsh", "dash"].filter((name) => existsSync(`/bin/${name}`) || existsSync(`/usr/bin/${name}`))) {
-    const dir = tempDir(t);
-    const { guide } = (await post("/bots/key", { name: "muse", code: true })).body;
-    const { status, output } = await runCommand(guide, { port, dir, shell });
-    assert.deepEqual([status, output], [0, "열쇠를 저장했습니다.\n"], shell);
-    const file = path.join(dir, "mailbox.key");
-    assert.equal(statSync(file).mode & 0o777, 0o600);
-    assert.deepEqual(readdirSync(dir), ["mailbox.key"]);
-    assert.equal((await me(readFileSync(file, "utf8"))).body.name, "muse");
-    // 같은 번호로 또 돌리면 실패하고, 있던 파일은 그대로다.
-    const before = readFileSync(file, "utf8");
-    const again = await runCommand(guide, { port, dir, shell });
-    assert.equal(again.status, 1);
-    assert.match(again.output, /새 번호를 부탁/);
-    assert.ok(!again.output.includes(before));
-    assert.deepEqual([readdirSync(dir), readFileSync(file, "utf8")], [["mailbox.key"], before]);
+  for (const shell of SHELLS) {
+    const [dir, home] = [tempDir(t), tempDir(t)];
+    for (const [where, folder, name] of [[{ dir }, dir, "mailbox.key"], [{ home }, path.join(home, ".config/mailbox"), "muse.key"]]) {
+      const file = path.join(folder, name);
+      const { guide } = (await post("/bots/key", { name: "muse", code: true })).body;
+      const { status, output } = await runCommand(guide, { port, shell, ...where });
+      assert.deepEqual([status, output], [0, `열쇠를 저장했습니다: ${file}\n`], shell);
+      assert.equal(statSync(file).mode & 0o777, 0o600);
+      assert.equal(statSync(folder).mode & 0o777, 0o700);
+      assert.deepEqual(readdirSync(folder), [name]);
+      assert.equal((await me(readFileSync(file, "utf8"))).body.name, "muse");
+      // 같은 번호로 또 돌리면 실패하고, 있던 파일은 그대로다.
+      const before = readFileSync(file, "utf8");
+      const again = await runCommand(guide, { port, shell, ...where });
+      assert.equal(again.status, 1);
+      assert.match(again.output, /새 번호를 부탁/);
+      assert.ok(!again.output.includes(before));
+      assert.deepEqual([readdirSync(folder), readFileSync(file, "utf8")], [[name], before]);
+      // 새 번호로는 자기 열쇠를 바꾼다. 이미 통하지 않는 열쇠도 바꾼다.
+      for (const dead of [false, true]) {
+        if (dead) await post("/bots/key", { name: "muse" });
+        const next = (await post("/bots/key", { name: "muse", code: true })).body.guide;
+        assert.equal((await runCommand(next, { port, shell, ...where })).status, 0);
+        assert.equal((await me(readFileSync(file, "utf8"))).body.name, "muse");
+      }
+    }
   }
+});
+
+test("안내의 명령은 다른 봇의 열쇠를 덮어쓰지 않고, 번호도 쓰지 않는다", async (t) => {
+  const { post, claim, port, keys } = await startCodes(t);
+  const { guide } = (await post("/bots", { name: "dots", label: "도트", code: true })).body;
+  const [dir, home] = [tempDir(t), tempDir(t)];
+  const inHome = path.join(home, ".config/mailbox");
+  mkdirSync(inHome, { recursive: true, mode: 0o755 });
+  for (const [where, file] of [[{ dir }, path.join(dir, "mailbox.key")], [{ home }, path.join(inHome, "dots.key")]]) {
+    writeFileSync(file, keys.naru, { mode: 0o600 });
+    for (const shell of SHELLS) {
+      const { status, output } = await runCommand(guide, { port, shell, ...where });
+      assert.equal(status, 1);
+      assert.match(output, /다른 봇의 열쇠.*번호는 아직 쓰지 않았습니다/);
+      assert.ok(!output.includes(keys.naru));
+    }
+    assert.equal(readFileSync(file, "utf8"), keys.naru);
+    assert.equal((await runCommand(guide, { port: 1, ...where })).status, 1, "닿지 않으면 누구 것인지 몰라 멈춘다");
+    assert.equal(readFileSync(file, "utf8"), keys.naru);
+  }
+  // 집 폴더에서는 다른 이름의 열쇠와 나란히 둔다.
+  renameSync(path.join(inHome, "dots.key"), path.join(inHome, "naru.key"));
+  assert.equal((await runCommand(guide, { port, home })).status, 0);
+  assert.deepEqual([readdirSync(inHome), readFileSync(path.join(inHome, "naru.key"), "utf8")], [["dots.key", "naru.key"], keys.naru]);
+  assert.equal(statSync(inHome).mode & 0o777, 0o700, "느슨하던 폴더를 좁힌다");
+  assert.equal((await claim(codeIn(guide))).status, 403);
 });
 
 test("명령이 실패하면 파일이 없고, 저장할 수 없는 폴더면 번호를 쓰지 않는다", async (t) => {
@@ -162,8 +199,8 @@ test("명령이 실패하면 파일이 없고, 저장할 수 없는 폴더면 �
   const { guide } = (await post("/bots", { name: "dots", label: "도트", code: true })).body;
   const locked = tempDir(t);
   chmodSync(locked, 0o500);
-  for (const dir of [locked, path.join(locked, "none")]) {
-    const { status, output } = await runCommand(guide, { port, dir });
+  for (const where of [{ dir: locked }, { home: locked }]) {
+    const { status, output } = await runCommand(guide, { port, ...where });
     assert.equal(status, 1);
     assert.match(output, /번호는 아직 쓰지 않았습니다/);
   }

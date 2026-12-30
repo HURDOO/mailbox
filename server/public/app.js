@@ -69,7 +69,8 @@ function codeState({ code }) {
   const now = Date.now() + clockGap;
   if (code.usedAt) return now - code.usedAt < 24 * 60 * MINUTE ? `봇이 번호를 써서 열쇠를 받았어요(${ago(code.usedAt)}).` : "";
   if (now >= code.expiresAt) return "번호를 쓰지 않은 채 시간이 지났어요. ⋯에서 새 번호를 만들어 주세요.";
-  return `봇이 번호를 쓰기를 기다려요(${Math.ceil((code.expiresAt - now) / MINUTE)}분 남음).`;
+  const minutes = Math.ceil((code.expiresAt - now) / MINUTE);
+  return `봇이 번호를 쓰기를 기다려요(${minutes > 60 ? `${Math.floor(minutes / 60)}시간` : `${minutes}분`} 남음).`;
 }
 
 function drawBots() {
@@ -95,7 +96,11 @@ function drawBots() {
     if (bot.mail) fact("알림 메일", bot.mail.sentAt ? `${ago(bot.mail.sentAt).replace(/전$/, "전에")} 보냄` : "아직 보낸 적 없음");
     else fact("초인종", bot.waiting ? "기다리는 중" : bot.bellAt ? `${ago(bot.bellAt)}까지 기다림` : "기다린 기록 없음");
     fact("안 읽은 말", `${bot.unread}개`, bot.unread ? "unread" : "");
-    item.append(top, facts);
+    item.append(top);
+    if (bot.person) item.append(make("span", "person", `${bot.person}의 봇`));
+    item.append(facts);
+    if (bot.links.length) item.append(make("p", "note", `이어진 ${bot.person ? "내" : "다른 사람의"} 봇: ${bot.links.map(nameOf).join(", ")}`));
+    else if (bot.person) item.append(make("p", "problem", "이어진 내 봇이 없어요. ⋯에서 골라 주세요."));
     if (mailProblem(bot)) item.append(make("p", "problem", mailProblem(bot)));
     if (codeState(bot)) item.append(make("p", "note", codeState(bot)));
     return item;
@@ -390,6 +395,9 @@ $("add").addEventListener("click", async () => {
 const BOT_ERRORS = {
   invalid_label: "보일 이름을 20자 안으로 적어 주세요.",
   invalid_name: "영어 이름은 영어 소문자로 시작해 2~20자로 적어 주세요. 숫자와 -도 쓸 수 있어요. owner는 쓸 수 없어요.",
+  invalid_person: "그 사람을 부르는 이름을 20자 안으로 적어 주세요.",
+  invalid_links: "이어 줄 내 봇을 하나 이상 골라 주세요. 목록이 바뀌었으면 창을 닫고 다시 열어 주세요.",
+  name_used: "전에 다른 사람이 쓰던 영어 이름이에요. 남은 말이 섞이지 않게 다른 이름을 적어 주세요.",
   name_taken: "이미 있는 영어 이름이에요.",
   label_taken: "이미 있는 보일 이름이에요.",
   unknown_bot: "이미 빠진 봇이에요.",
@@ -404,8 +412,38 @@ function explainBot(error) {
 
 for (const button of document.querySelectorAll("[data-close]")) button.addEventListener("click", () => button.closest("dialog").close());
 
+// 이어 줄 내 봇을 고르는 칸들
+function drawChoices(list, chosen) {
+  const mine = view.bots.filter(({ person }) => !person);
+  list.replaceChildren(...mine.map(({ name, label }) => {
+    const row = make("label", "check");
+    const box = make("input");
+    box.type = "checkbox";
+    box.value = name;
+    box.checked = chosen.includes(name);
+    row.append(box, label);
+    return row;
+  }));
+  if (!mine.length) list.append(make("p", "hint error", "내 봇이 아직 없어요. 내 봇을 먼저 추가해 주세요."));
+}
+const chosenIn = (list) => [...list.querySelectorAll("input:checked")].map(({ value }) => value);
+
+const picked = (name) => $("new-bot-form").elements[name].value;
+function showWhose() {
+  $("other-part").hidden = picked("whose") !== "other";
+  $("mail-part").hidden = picked("whose") === "other";
+}
+for (const radio of $("new-bot-form").elements.whose) radio.addEventListener("change", showWhose);
+
 $("add-bot").addEventListener("click", () => {
   $("new-bot-form").reset();
+  drawChoices($("bot-links"), []);
+  $("people").replaceChildren(...[...new Set(view.bots.flatMap(({ person }) => person ?? []))].map((person) => {
+    const option = make("option");
+    option.value = person;
+    return option;
+  }));
+  showWhose();
   $("new-bot-error").textContent = "";
   $("new-bot").showModal();
 });
@@ -414,10 +452,11 @@ $("new-bot-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   $("new-bot-submit").disabled = true;
   try {
-    const made = await post("/bots", { label: $("bot-label").value, name: $("bot-name").value.trim(),
-      mail: $("bot-mail").value.trim(), code: $("bot-code").checked });
+    const other = picked("whose") === "other";
+    const made = await post("/bots", { label: $("bot-label").value, name: $("bot-name").value.trim(), code: picked("give") === "code",
+      ...(other ? { person: $("bot-person").value, links: chosenIn($("bot-links")) } : { mail: $("bot-mail").value.trim() }) });
     $("new-bot").close();
-    showGuide(made);
+    showGuide(made, codeHint(other));
   } catch (error) {
     $("new-bot-error").textContent = explainBot(error) ?? "";
   } finally {
@@ -427,8 +466,12 @@ $("new-bot-form").addEventListener("submit", async (event) => {
 
 let codeFor = null; // 번호를 썼는지 지켜볼 봇
 
+const codeHint = (other) => other
+  ? "이 안내를 메신저로 그 사람에게 보내 주세요. 그 사람이 자기 봇에게 그대로 붙여 넣으면 돼요. 안에 든 번호는 24시간 안에 한 번만 쓸 수 있고, 닫으면 다시 볼 수 없어요."
+  : "안내를 봇에게 그대로 보내 주세요. 안에 든 번호는 15분 안에 한 번만 쓸 수 있고, 닫으면 다시 볼 수 없어요.";
+
 // 열쇠가 있으면 열쇠와 안내를, 없으면 안내만 보인다.
-function showGuide({ name, label, key = "", guide }, hint = "안내를 봇에게 그대로 보내 주세요. 안에 든 번호는 15분 안에 한 번만 쓸 수 있고, 닫으면 다시 볼 수 없어요.") {
+function showGuide({ name, label, key = "", guide }, hint) {
   codeFor = key ? null : name;
   $("new-key-title").textContent = key ? `${label}의 새 열쇠` : `${label}에게 보낼 안내`;
   $("key-part").hidden = !key;
@@ -479,9 +522,26 @@ $("confirm-no").addEventListener("click", showMenu);
 $("bots").addEventListener("click", ({ target }) => {
   const bot = view.bots.find(({ name }) => name === target.closest("[data-bot]")?.dataset.bot);
   if (!bot) return;
-  const { name, label } = bot;
+  const { name, label, person } = bot;
   $("one-bot-title").textContent = label;
-  $("one-bot-facts").textContent = `영어 이름 ${name} · ${dayFormat.format(bot.createdAt)}에 추가`;
+  $("links-form").hidden = !person;
+  $("links-result").textContent = "";
+  drawChoices($("link-list"), bot.links);
+  $("links-form").onsubmit = async (event) => {
+    event.preventDefault();
+    $("one-bot-error").textContent = $("links-result").textContent = "";
+    $("links-save").disabled = true;
+    try {
+      const links = chosenIn($("link-list"));
+      await post("/bots/links", { name, links });
+      $("links-result").textContent = links.length ? "저장했어요." : "모두 끊었어요.";
+    } catch (error) {
+      $("one-bot-error").textContent = explainBot(error) ?? "";
+    } finally {
+      $("links-save").disabled = false;
+    }
+  };
+  $("one-bot-facts").textContent = `${person ? `${person}의 봇 · ` : ""}영어 이름 ${name} · ${dayFormat.format(bot.createdAt)}에 추가`;
   showMenu();
   mailTo = bot.mail?.to ?? null;
   $("mail-value").value = mailTo ?? "";
@@ -510,7 +570,7 @@ $("bots").addEventListener("click", ({ target }) => {
   );
   $("renew-code").onclick = () => askFirst(
     `${label}에게 줄 번호를 만듭니다. 봇이 번호를 쓰는 순간 새 열쇠로 바뀌고, 그 전까지는 지금 열쇠가 그대로 통해요.`,
-    "번호 만들기", async () => showGuide(await post("/bots/key", { name, code: true })),
+    "번호 만들기", async () => showGuide(await post("/bots/key", { name, code: true }), codeHint(person)),
   );
   $("remove").onclick = () => askFirst(
     `${label}은(는) 바로 말을 주고받을 수 없게 됩니다. 지난 대화는 그대로 남아요.`,
