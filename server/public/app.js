@@ -92,7 +92,7 @@ function drawBots() {
       facts.append(group);
     };
     fact("마지막으로 온 때", bot.seenAt ? ago(bot.seenAt) : "–");
-    if (bot.mail) fact("알림 메일", bot.mail.sentAt ? `${ago(bot.mail.sentAt)}에 보냄` : "아직 보낸 적 없음");
+    if (bot.mail) fact("알림 메일", bot.mail.sentAt ? `${ago(bot.mail.sentAt).replace(/전$/, "전에")} 보냄` : "아직 보낸 적 없음");
     else fact("초인종", bot.waiting ? "기다리는 중" : bot.bellAt ? `${ago(bot.bellAt)}까지 기다림` : "기다린 기록 없음");
     fact("안 읽은 말", `${bot.unread}개`, bot.unread ? "unread" : "");
     item.append(top, facts);
@@ -435,6 +435,7 @@ function showGuide({ name, label, key = "", guide }, hint = "안내를 봇에게
   $("guide-hint").textContent = key ? "" : hint;
   $("key-value").value = key;
   $("guide-value").value = guide;
+  $("guide-value").setSelectionRange(0, 0); // 처음부터 보이게
   $("copy-result").textContent = $("code-state").textContent = "";
   $("new-key").showModal();
 }
