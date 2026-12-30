@@ -22,8 +22,8 @@
     "OWNER_NETWORKS": "192.168.0.0/16,10.0.0.0/8",
     "OWNER_PASSKEY_RESET": "1"
   },
-  "requiredSecrets": ["KEY_NARU", "KEY_MUSE"],
-  "optionalSecrets": ["KEY_PICKLE", "KEY_DUET", "KEY_DOTS"],
+  "requiredSecrets": [],
+  "optionalSecrets": ["KEY_NARU", "KEY_MUSE"],
   "platform": "linux/arm64",
   "dockerfile": "Dockerfile",
   "context": ".",

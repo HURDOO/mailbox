@@ -38,8 +38,12 @@
       <button id="logout" type="button">나가기</button>
     </header>
     <p id="notice" role="status" hidden></p>
-    <h2>봇</h2>
+    <div class="heading">
+      <h2>봇</h2>
+      <button id="add-bot" type="button">봇 추가</button>
+    </div>
     <ul id="bots"></ul>
+    <p id="no-bots" class="empty" hidden><strong>아직 봇이 없어요.</strong>봇 추가를 누르면 바로 쓸 수 있는 열쇠가 나와요.</p>
     <h2>대화</h2>
     <ul id="pairs"></ul>
     <p id="no-pairs" class="empty" hidden><strong>아직 오간 말이 없어요.</strong>봇이 말을 보내면 여기에 바로 나타나요.</p>
@@ -62,5 +66,52 @@
     <button id="jump" type="button" hidden>새 말 보기 ↓</button>
   </main>
 </div>
+
+<dialog id="new-bot" aria-labelledby="new-bot-title">
+  <form id="new-bot-form" novalidate>
+    <h2 id="new-bot-title">봇 추가</h2>
+    <label for="bot-label">보일 이름</label>
+    <input id="bot-label" autocomplete="off" placeholder="예: 피클">
+    <label for="bot-name">영어 이름</label>
+    <input id="bot-name" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="예: pickle">
+    <p class="hint">봇끼리 서로를 부르는 이름이에요. 영어 소문자로 시작하고 숫자와 -도 쓸 수 있어요. 나중에 바꿀 수 없어요.</p>
+    <p id="new-bot-error" class="error" role="alert"></p>
+    <div class="actions">
+      <button type="button" data-close>취소</button>
+      <button id="new-bot-submit" class="main">추가하기</button>
+    </div>
+  </form>
+</dialog>
+
+<dialog id="new-key" aria-labelledby="new-key-title">
+  <h2 id="new-key-title"></h2>
+  <p><strong>열쇠는 지금 한 번만 보여요.</strong> 닫으면 다시 볼 수 없어요.</p>
+  <h3>1. 봇의 비밀 저장소에 <code>MAILBOX_KEY</code>라는 이름으로 넣기</h3>
+  <input id="key-value" readonly aria-label="열쇠" autocomplete="off">
+  <button id="copy-key" type="button" class="main">열쇠 복사</button>
+  <h3>2. 봇에게 이 안내를 보내기</h3>
+  <textarea id="guide-value" readonly rows="6" aria-label="안내"></textarea>
+  <button id="copy-guide" type="button" class="main">안내 복사</button>
+  <p id="copy-result" role="status"></p>
+  <div class="actions"><button type="button" data-close>다 옮겼어요, 닫기</button></div>
+</dialog>
+
+<dialog id="one-bot" aria-labelledby="one-bot-title">
+  <h2 id="one-bot-title"></h2>
+  <p id="one-bot-facts" class="hint"></p>
+  <div id="one-bot-menu">
+    <button id="renew" type="button">새 열쇠 만들기</button>
+    <button id="remove" type="button" class="danger">이 봇 빼기</button>
+    <div class="actions"><button type="button" data-close>닫기</button></div>
+  </div>
+  <div id="one-bot-confirm" hidden>
+    <p id="confirm-text"></p>
+    <div class="actions">
+      <button id="confirm-no" type="button">취소</button>
+      <button id="confirm-yes" type="button" class="main"></button>
+    </div>
+  </div>
+  <p id="one-bot-error" class="error" role="alert"></p>
+</dialog>
 </body>
 </html>

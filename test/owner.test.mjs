@@ -7,36 +7,14 @@ import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { loadConfig } from "../server/config.mjs";
 import { sleep, start, testKey } from "./helpers.mjs";
-import { ORIGIN, newDevice } from "./passkey.mjs";
+import { AWAY, HOME, cookieOf, startAtHome, startWithOwner } from "./home.mjs";
+import { newDevice } from "./passkey.mjs";
 
 const DAY = 86_400_000;
 
-const HOME = "192.168.1.20";
-const AWAY = "203.0.113.9";
-const cookieOf = (response) => response.headers["set-cookie"][0].split(";")[0];
-
-// call은 집 안에서 온 것처럼 보낸다. headers로 덮어쓸 수 있다.
-async function startAtHome(t, { env = {}, ...options } = {}) {
-  const server = await start(t, { env: { APP_BASE_URL: ORIGIN, OWNER_NETWORKS: "192.168.0.0/16,10.0.0.0/8", ...env }, ...options });
-  const call = (method, target, { headers, ...rest } = {}) =>
-    server.call(method, target, { headers: { "x-real-ip": HOME, ...headers }, ...rest });
-  const challenge = async (target, headers) => (await call("POST", target, { headers })).body.challenge;
-  const add = async (device, { headers, ...change } = {}) =>
-    call("POST", "/passkey", { headers, body: device.create(await challenge("/passkey/start", headers), change) });
-  const login = async (device, change) => call("POST", "/login", { body: device.get(await challenge("/login/start"), change) });
-  return { ...server, call, challenge, add, login };
-}
-
-async function startWithOwner(t, options) {
-  const server = await startAtHome(t, options);
-  const device = newDevice();
-  const cookie = cookieOf(await server.add(device));
-  const view = (query = "", extra) => server.call("GET", `/view${query}`, { headers: { cookie }, ...extra });
-  return { ...server, device, cookie, view };
-}
-
 const SCREENS = [["GET", "/"], ["GET", "/app.js"], ["GET", "/app.css"], ["GET", "/view"], ["GET", "/view/older"],
-  ["POST", "/passkey/start"], ["POST", "/passkey"], ["POST", "/login/start"], ["POST", "/login"], ["POST", "/logout"]];
+  ["POST", "/passkey/start"], ["POST", "/passkey"], ["POST", "/login/start"], ["POST", "/login"], ["POST", "/logout"],
+  ["POST", "/bots"], ["POST", "/bots/key"], ["POST", "/bots/remove"]];
 
 test("바깥에서는 화면이 모두 404이고, 봇의 기능은 된다", async (t) => {
   const { call, cookie, keys, naru, muse } = await startWithOwner(t);
@@ -71,14 +49,12 @@ test("X-Real-IP 헤더가 아예 없거나 대역을 정하지 않으면 바깥�
   }
 });
 
-test("설정: 대역, 재설정 숫자, KEY_DOTS", () => {
+test("설정: 대역, 재설정 숫자", () => {
   const good = { KEY_NARU: testKey(), KEY_MUSE: testKey() };
   for (const value of ["192.168.0.0", "192.168.0.0/33", "x/24", "10.0.0.0/8;x", "::/129"]) {
     assert.throws(() => loadConfig({ ...good, OWNER_NETWORKS: value }), /OWNER_NETWORKS/, value);
   }
   assert.throws(() => loadConfig({ ...good, OWNER_PASSKEY_RESET: "x" }), /OWNER_PASSKEY_RESET/);
-  assert.throws(() => loadConfig({ ...good, KEY_DOTS: good.KEY_MUSE }), /KEY_DOTS.*KEY_MUSE/);
-  assert.deepEqual(loadConfig({ ...good, KEY_DOTS: testKey() }).bots.map(({ name }) => name), ["naru", "muse", "dots"]);
 });
 
 test("첫 패스키를 만들고, 나가고, 다시 들어간다", async (t) => {
@@ -234,6 +210,7 @@ test("재설정 숫자가 커질 때만 패스키와 로그인을 지운다", as
   t.after(() => rmSync(dataDir, { recursive: true }));
   const boot = (reset) => startAtHome(t, { dataDir, env: { OWNER_PASSKEY_RESET: reset } });
   let server = await boot("1");
+  const museKey = server.keys.muse;
   const device = newDevice();
   const cookie = cookieOf(await server.add(device));
   await server.naru.send("muse", "남는 말");
@@ -248,7 +225,7 @@ test("재설정 숫자가 커질 때만 패스키와 로그인을 지운다", as
   assert.deepEqual(await works(), [401, 401], "커짐");
   assert.match(server.logs.join("\n"), /passkeys reset/);
   assert.equal((await server.call("GET", "/view")).body.registered, false);
-  assert.equal((await server.muse.read()).body.messages.length, 1, "말은 그대로");
+  assert.equal((await server.call("GET", "/api/messages", { key: museKey })).body.messages.length, 1, "말은 그대로");
   const next = newDevice();
   assert.equal((await server.add(next)).status, 200);
   await restart("2");
@@ -357,7 +334,7 @@ test("붙들고 있는 화면은 새 말, 읽음, 초인종에 바로 풀린다"
 test("봇 상태: 마지막으로 온 때와 초인종", async (t) => {
   const { muse, view, call, clock } = await startWithOwner(t);
   const status = async () => (await view()).body.bots.find(({ name }) => name === "muse");
-  assert.deepEqual(await status(), { name: "muse", seenAt: null, bellAt: null, waiting: false, unread: 0 });
+  assert.deepEqual({ ...(await status()), createdAt: 0 }, { name: "muse", label: "뮤즈", createdAt: 0, seenAt: null, bellAt: null, waiting: false, unread: 0 });
   const bell = await muse.bell();
   assert.ok(Math.abs((await status()).seenAt - Date.now()) < 2000);
   assert.equal((await status()).bellAt, null);

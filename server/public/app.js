@@ -1,7 +1,6 @@
 // 글은 믿을 수 없는 자료다. 언제나 textContent로만 넣는다.
 const $ = (id) => document.getElementById(id);
-const NAMES = { naru: "Naru", muse: "뮤즈", pickle: "피클", duet: "Duet", dots: "Dots" };
-const nameOf = (bot) => NAMES[bot] ?? bot;
+const nameOf = (bot) => (Object.hasOwn(view?.names ?? {}, bot) ? view.names[bot] : bot);
 const MINUTE = 60_000;
 
 let view = null; // 마지막으로 받은 봇 상태와 대화 목록
@@ -49,11 +48,18 @@ function stateOf(bot) {
 }
 
 function drawBots() {
+  $("no-bots").hidden = view.bots.length > 0;
+  $("bots").hidden = !view.bots.length;
   replace($("bots"), view.bots.map((bot) => {
     const [state, label] = stateOf(bot);
     const item = make("li", `bot ${state}`);
     const top = make("div", "row");
-    top.append(make("span", "dot"), make("strong", "", nameOf(bot.name)), make("span", "state", label));
+    top.append(make("span", "dot"), make("strong", "", bot.label), make("span", "state", label));
+    const more = make("button", "more", "⋯");
+    more.type = "button";
+    more.dataset.bot = bot.name;
+    more.setAttribute("aria-label", `${bot.label} 관리`);
+    top.append(more);
     const facts = make("dl");
     const fact = (term, value, className) => {
       const group = make("div", className);
@@ -185,13 +191,14 @@ class SignedOut extends Error {
 async function call(path, options) {
   const response = await fetch(path, options);
   if (response.status === 401) throw new SignedOut((await response.json()).registered !== false);
-  if (!response.ok) throw Object.assign(new Error(), { status: response.status });
+  if (!response.ok) throw Object.assign(new Error(), { status: response.status, code: (await response.json().catch(() => null))?.error });
   return response.json();
 }
 
 function showLogin(registered = true) {
   polling?.abort();
   polling = view = null;
+  for (const dialog of document.querySelectorAll("dialog[open]")) dialog.close();
   clearTalk();
   for (const id of ["bots", "pairs", "talk-title", "talk-status"]) $(id).replaceChildren();
   $("offline").hidden = $("app").hidden = $("notice").hidden = true;
@@ -236,7 +243,7 @@ async function poll() {
 }
 
 function openFromAddress() {
-  const next = /^#([a-z]{1,20},[a-z]{1,20})$/.exec(location.hash)?.[1] ?? null;
+  const next = /^#([a-z][a-z0-9-]{1,19},[a-z][a-z0-9-]{1,19})$/.exec(location.hash)?.[1] ?? null;
   if (next !== pair) {
     pair = next;
     clearTalk();
@@ -346,6 +353,116 @@ $("add").addEventListener("click", async () => {
   } finally {
     $("add").disabled = false;
     $("notice").hidden = false;
+  }
+});
+
+// 봇 추가, 새 열쇠, 빼기
+const BOT_ERRORS = {
+  invalid_label: "보일 이름을 20자 안으로 적어 주세요.",
+  invalid_name: "영어 이름은 영어 소문자로 시작해 2~20자로 적어 주세요. 숫자와 -도 쓸 수 있어요. owner는 쓸 수 없어요.",
+  name_taken: "이미 있는 영어 이름이에요.",
+  label_taken: "이미 있는 보일 이름이에요.",
+  unknown_bot: "이미 빠진 봇이에요.",
+};
+
+function explainBot(error) {
+  if (error instanceof SignedOut) return void showLogin(error.registered);
+  return BOT_ERRORS[error.code] ?? "우체통에 닿지 않아요. 집 안이나 WireGuard로 접속했는지 확인해 주세요.";
+}
+
+for (const button of document.querySelectorAll("[data-close]")) button.addEventListener("click", () => button.closest("dialog").close());
+
+$("add-bot").addEventListener("click", () => {
+  $("new-bot-form").reset();
+  $("new-bot-error").textContent = "";
+  $("new-bot").showModal();
+});
+
+$("new-bot-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  $("new-bot-submit").disabled = true;
+  try {
+    const made = await post("/bots", { label: $("bot-label").value, name: $("bot-name").value.trim() });
+    $("new-bot").close();
+    showKey(made);
+  } catch (error) {
+    $("new-bot-error").textContent = explainBot(error) ?? "";
+  } finally {
+    $("new-bot-submit").disabled = false;
+  }
+});
+
+function showKey({ label, key, guide }) {
+  $("new-key-title").textContent = `${label}의 새 열쇠`;
+  $("key-value").value = key;
+  $("guide-value").value = guide;
+  $("copy-result").textContent = "";
+  $("new-key").showModal();
+}
+
+// 실수로 닫아 열쇠를 잃지 않게, 닫기 단추로만 닫는다.
+$("new-key").addEventListener("cancel", (event) => event.preventDefault());
+$("new-key").addEventListener("close", () => { $("key-value").value = $("guide-value").value = ""; });
+
+async function copy(field, done) {
+  try {
+    await navigator.clipboard.writeText(field.value);
+    $("copy-result").textContent = done;
+  } catch {
+    // 앱 안의 브라우저처럼 막힌 곳에서는 옛 방법을 쓰고, 그것도 안 되면 골라만 둔다.
+    field.focus();
+    field.setSelectionRange(0, field.value.length);
+    $("copy-result").textContent = document.execCommand("copy") ? done : "복사가 막혀 있어요. 골라 둔 글을 길게 눌러 복사해 주세요.";
+  }
+}
+$("copy-key").addEventListener("click", () => copy($("key-value"), "열쇠를 복사했어요."));
+$("copy-guide").addEventListener("click", () => copy($("guide-value"), "안내를 복사했어요."));
+
+let confirmed = null; // 확인을 누르면 할 일
+
+function askFirst(text, button, act) {
+  $("confirm-text").textContent = text;
+  $("confirm-yes").textContent = button;
+  $("one-bot-menu").hidden = true;
+  $("one-bot-confirm").hidden = false;
+  $("confirm-no").focus();
+  confirmed = act;
+}
+
+function showMenu() {
+  $("one-bot-error").textContent = "";
+  $("one-bot-menu").hidden = false;
+  $("one-bot-confirm").hidden = true;
+}
+$("confirm-no").addEventListener("click", showMenu);
+
+$("bots").addEventListener("click", ({ target }) => {
+  const bot = view.bots.find(({ name }) => name === target.closest("[data-bot]")?.dataset.bot);
+  if (!bot) return;
+  const { name, label } = bot;
+  $("one-bot-title").textContent = label;
+  $("one-bot-facts").textContent = `영어 이름 ${name} · ${dayFormat.format(bot.createdAt)}에 추가`;
+  showMenu();
+  $("renew").onclick = () => askFirst(
+    `${label}의 지금 열쇠와 초인종 주소를 바로 못 쓰게 됩니다. 새 열쇠를 봇에게 다시 넣어 줄 때까지 ${label}은(는) 말을 주고받을 수 없어요.`,
+    "새 열쇠 만들기", async () => showKey(await post("/bots/key", { name })),
+  );
+  $("remove").onclick = () => askFirst(
+    `${label}은(는) 바로 말을 주고받을 수 없게 됩니다. 지난 대화는 그대로 남아요.`,
+    "빼기", () => post("/bots/remove", { name }),
+  );
+  $("one-bot").showModal();
+});
+
+$("confirm-yes").addEventListener("click", async () => {
+  $("confirm-yes").disabled = true;
+  try {
+    await confirmed();
+    $("one-bot").close();
+  } catch (error) {
+    $("one-bot-error").textContent = explainBot(error) ?? "";
+  } finally {
+    $("confirm-yes").disabled = false;
   }
 });
 

@@ -1,7 +1,7 @@
-import { randomUUID, timingSafeEqual } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 import { isIP } from "node:net";
-import { sha256 } from "./config.mjs";
+import { Bots, guideFor } from "./bots.mjs";
 import { CLEAR_COOKIE, Owner, PAGES } from "./owner.mjs";
 import { Store } from "./store.mjs";
 import { PasskeyError } from "./webauthn.mjs";
@@ -26,10 +26,7 @@ class HttpError extends Error {
 export function createApp(config, { now = Date.now, log = console.log } = {}) {
   const store = new Store(config, now);
   const windows = new Map();
-  const held = new Map(config.bots.map(({ name }) => [name, { read: new Set(), bell: new Set() }]));
-  const saved = store.visits();
-  const visits = new Map(config.bots.map(({ name }) =>
-    [name, { seenAt: null, bellAt: null, ...saved.get(name), bellUntil: 0, dirty: false }]));
+  const bots = new Bots(store, config.legacyKeys, now);
   const owner = new Owner(config, store, now);
   if (owner.wiped) log(`${new Date(now()).toISOString()} passkeys reset`);
   const viewers = new Set();
@@ -53,24 +50,24 @@ export function createApp(config, { now = Date.now, log = console.log } = {}) {
     return new HttpError(429, code, { retryAt: new Date(retryAt).toISOString() }, { "retry-after": seconds });
   }
 
-  function findBot(field, value) {
-    const hash = sha256(value);
-    let found = null;
-    for (const bot of config.bots) if (timingSafeEqual(bot[field], hash)) found = bot;
-    return found;
-  }
-
   function authenticate(req, context) {
     const key = /^Bearer ([\x21-\x7e]+)$/i.exec(req.headers.authorization ?? "")?.[1];
-    const bot = key && findBot("keyHash", key);
+    const bot = key && bots.byKey(key);
     if (!bot) {
       limit("authFailure", LIMITS.authFailure);
-      throw new HttpError(401, "unauthorized", {}, { "www-authenticate": "Bearer" });
+      throw unauthorized();
     }
     context.bot = bot.name;
-    visit(bot.name);
+    visit(bot);
     changed();
     return bot;
+  }
+
+  const unauthorized = () => new HttpError(401, "unauthorized", {}, { "www-authenticate": "Bearer" });
+
+  // 기다리거나 본문을 받는 사이에 열쇠가 바뀌거나 봇이 빠졌으면 거기서 멈춘다.
+  function stillCurrent(bot) {
+    if (!bots.isCurrent(bot)) throw unauthorized();
   }
 
   function requireOwner(req, context) {
@@ -102,21 +99,20 @@ export function createApp(config, { now = Date.now, log = console.log } = {}) {
     return version > 0 && config.ownerNetworks.check(address, `ipv${version}`);
   }
 
-  function visit(name, bell = false) {
-    const record = visits.get(name);
-    record.seenAt = now();
-    if (bell) record.bellAt = record.seenAt;
-    record.dirty = true;
+  function visit(bot, bell = false) {
+    bot.seenAt = now();
+    if (bell) bot.bellAt = bot.seenAt;
+    bot.dirty = true;
   }
 
   function saveVisits() {
-    for (const [name, record] of visits) {
-      if (record.dirty) store.saveVisit(name, record);
-      record.dirty = false;
+    for (const bot of bots.list()) {
+      if (bot.dirty) store.saveVisit(bot.name, bot);
+      bot.dirty = false;
     }
   }
 
-  const isWaiting = (name) => held.get(name).bell.size > 0 || now() < visits.get(name).bellUntil;
+  const isWaiting = (bot) => bot.held.bell.size > 0 || now() < bot.bellUntil;
 
   // 열려 있는 owner 화면에 달라진 것이 있다고 알린다.
   function changed() {
@@ -140,8 +136,8 @@ export function createApp(config, { now = Date.now, log = console.log } = {}) {
     });
   }
 
-  function release(name) {
-    for (const waiting of Object.values(held.get(name))) for (const done of [...waiting]) done();
+  function release(bot) {
+    for (const waiting of Object.values(bot.held)) for (const done of [...waiting]) done();
   }
 
   const handlers = {
@@ -154,51 +150,56 @@ export function createApp(config, { now = Date.now, log = console.log } = {}) {
       const bot = authenticate(req, context);
       return [200, {
         name: bot.name,
-        peers: config.bots.map(({ name }) => name).filter((name) => name !== bot.name),
+        peers: bots.list().map(({ name }) => name).filter((name) => name !== bot.name),
         unread: store.unreadCount(bot.name),
         bell: `${config.baseUrl}/bell/${bot.bellId}`,
       }];
     },
 
     "GET /api/messages": async ({ req, res, query, context }) => {
-      const { name } = authenticate(req, context);
+      const bot = authenticate(req, context);
+      const { name } = bot;
       const seconds = waitSeconds(query);
       let messages = store.unread(name);
       if (!messages.length && seconds && !closing) {
-        await hold(held.get(name).read, MAX_HELD, seconds, res);
+        await hold(bot.held.read, MAX_HELD, seconds, res);
         if (res.destroyed) return null;
+        stillCurrent(bot);
         messages = store.unread(name);
       }
       return [200, { messages }];
     },
 
     "POST /api/messages": async ({ req, context }) => {
-      const { name } = authenticate(req, context);
+      const bot = authenticate(req, context);
+      const { name } = bot;
       const message = checkMessage(await readJson(req));
-      if (message.to === name || !held.has(message.to)) throw new HttpError(404, "unknown_bot");
+      stillCurrent(bot);
+      if (message.to === name || !bots.has(message.to)) throw new HttpError(404, "unknown_bot");
       const result = store.send(name, message);
       if (result.error === "too_many_messages") throw tooMany(result.error, result.retryAt);
       if (result.error === "client_id_reused") throw new HttpError(409, result.error);
       if (result.error) throw new HttpError(400, result.error);
       const body = { id: result.id, createdAt: new Date(result.createdAt).toISOString() };
       if (result.duplicate) return [200, { ...body, duplicate: true }];
-      release(message.to);
+      release(bots.get(message.to));
       changed();
       return [201, body];
     },
 
     "POST /api/messages/ack": async ({ req, context }) => {
-      const { name } = authenticate(req, context);
+      const bot = authenticate(req, context);
       const { ids } = await readJson(req);
+      stillCurrent(bot);
       const valid = Array.isArray(ids) && ids.length > 0 && ids.length <= 100 && ids.every((id) => typeof id === "string");
       if (!valid) throw new HttpError(400, "invalid_ids");
-      const acked = store.ack(name, ids);
+      const acked = store.ack(bot.name, ids);
       changed();
       return [200, { acked }];
     },
 
     "GET /bell/***": async ({ res, bellId, query, context }) => {
-      const bot = findBot("bellHash", bellId);
+      const bot = bots.byBell(bellId);
       if (!bot) {
         limit("bellMiss", LIMITS.bellMiss);
         throw new HttpError(404, "not_found");
@@ -206,24 +207,41 @@ export function createApp(config, { now = Date.now, log = console.log } = {}) {
       context.bot = bot.name;
       limit(`bell:${bot.name}`, LIMITS.bell);
       const seconds = waitSeconds(query);
-      const record = visits.get(bot.name);
-      const wasWaiting = isWaiting(bot.name);
-      visit(bot.name, true);
+      const wasWaiting = isWaiting(bot);
+      visit(bot, true);
       let waited = false;
       if (!store.unreadCount(bot.name) && seconds && !closing) {
-        const holding = hold(held.get(bot.name).bell, MAX_HELD, seconds, res);
+        const holding = hold(bot.held.bell, MAX_HELD, seconds, res);
         if (!wasWaiting) changed();
         await holding;
-        visit(bot.name, true);
+        if (!bots.isCurrent(bot)) throw new HttpError(404, "not_found");
+        visit(bot, true);
         waited = !res.destroyed;
       }
       const ringing = store.unreadCount(bot.name) > 0;
-      record.bellUntil = waited && !ringing ? now() + BELL_GAP : 0;
-      if (!isWaiting(bot.name)) changed();
+      bot.bellUntil = waited && !ringing ? now() + BELL_GAP : 0;
+      if (!isWaiting(bot)) changed();
       if (res.destroyed) return null;
       return ringing ? [200, { new: true }] : [204];
     },
   };
+
+  // 새 열쇠는 이 답에만 한 번 나간다.
+  function answerKey(result, status) {
+    if (result.error) throw new HttpError({ unknown_bot: 404, name_taken: 409, label_taken: 409 }[result.error] ?? 400, result.error);
+    if (result.replaced) release(result.replaced);
+    changed();
+    if (!result.key) return [status, { ok: true }];
+    const { name, label } = result.bot;
+    return [status, { name, label, key: result.key, guide: guideFor(result.bot, config.baseUrl, Boolean(result.replaced)) }];
+  }
+
+  async function manage(req, context, act) {
+    requireOwner(req, context);
+    const input = await readJson(req);
+    requireOwner(req, context);
+    return act(input);
+  }
 
   // owner 화면. 내부망이 아니면 아래 경로는 아예 없는 것과 같다.
   const ownerHandlers = {
@@ -260,6 +278,10 @@ export function createApp(config, { now = Date.now, log = console.log } = {}) {
       return [200, { ok: true }, { "set-cookie": CLEAR_COOKIE }];
     },
 
+    "POST /bots": ({ req, context }) => manage(req, context, (input) => answerKey(bots.add(input), 201)),
+    "POST /bots/key": ({ req, context }) => manage(req, context, ({ name }) => answerKey(bots.renew(name), 200)),
+    "POST /bots/remove": ({ req, context }) => manage(req, context, ({ name }) => answerKey(bots.remove(name), 200)),
+
     // 화면에 보일 모든 것. rev가 그대로면 달라질 때까지 붙들고 있는다.
     "GET /view": async ({ req, res, query, context }) => {
       requireOwner(req, context);
@@ -273,10 +295,11 @@ export function createApp(config, { now = Date.now, log = console.log } = {}) {
       return [200, {
         rev: `${boot}.${changes}`,
         now: now(),
-        bots: config.bots.map(({ name }) => {
-          const { seenAt, bellAt } = visits.get(name);
-          return { name, seenAt, bellAt, waiting: isWaiting(name), unread: store.unreadCount(name) };
+        bots: bots.list().map((bot) => {
+          const { name, label, createdAt, seenAt, bellAt } = bot;
+          return { name, label, createdAt, seenAt, bellAt, waiting: isWaiting(bot), unread: store.unreadCount(name) };
         }),
+        names: bots.names(), // 뺀 봇의 이름도 들어 있다
         pairs: store.pairs(),
         ...(pair && { ...store.page(pair, { after }), unread: store.unreadBetween(pair) }),
       }];
@@ -295,8 +318,8 @@ export function createApp(config, { now = Date.now, log = console.log } = {}) {
     const [path, ...rest] = req.url.split("?");
     const bellId = /^\/bell\/([\w-]{32})$/.exec(path)?.[1];
     const route = `${req.method} ${bellId ? "/bell/***" : path}`;
-    const handler = Object.hasOwn(handlers, route) ? handlers[route]
-      : Object.hasOwn(ownerHandlers, route) && isInside(req) ? ownerHandlers[route] : null;
+    const forOwner = Object.hasOwn(ownerHandlers, route) && isInside(req);
+    const handler = Object.hasOwn(handlers, route) ? handlers[route] : forOwner ? ownerHandlers[route] : null;
     const context = { bot: "-" };
     res.on("close", () => {
       if (route === "GET /healthz" && res.statusCode === 200) return;
@@ -308,6 +331,8 @@ export function createApp(config, { now = Date.now, log = console.log } = {}) {
     let status, body, headers = {};
     try {
       if (!handler) throw new HttpError(404, "not_found");
+      // 같은 도메인의 다른 앱은 SameSite 쿠키로 막히지 않는다. 우리 화면이 보낸 것만 받는다.
+      if (forOwner && req.method === "POST" && req.headers.origin !== owner.site.origin) throw new HttpError(403, "forbidden_origin");
       const query = new URLSearchParams(rest.join("?"));
       const result = await handler({ req, res, query, bellId, context });
       if (!result) return;
@@ -349,7 +374,7 @@ export function createApp(config, { now = Date.now, log = console.log } = {}) {
       clearInterval(cleaner);
       clearInterval(saver);
       const closed = new Promise((resolve) => server.close(resolve));
-      for (const { name } of config.bots) release(name);
+      for (const bot of bots.list()) release(bot);
       changed();
       const force = setTimeout(() => server.closeAllConnections(), 5000);
       await closed;
@@ -372,7 +397,7 @@ function waitSeconds(query) {
 function readPair(query) {
   const value = query.get("pair");
   if (value === null) return null;
-  if (!/^[a-z]{1,20},[a-z]{1,20}$/.test(value)) throw new HttpError(400, "invalid_pair");
+  if (!/^[a-z][a-z0-9-]{1,19},[a-z][a-z0-9-]{1,19}$/.test(value)) throw new HttpError(400, "invalid_pair");
   return value.split(",");
 }
 

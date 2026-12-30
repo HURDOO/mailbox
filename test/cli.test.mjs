@@ -15,8 +15,6 @@ function sandbox(t, { key, url = "http://127.0.0.1:1" } = {}) {
   t.after(() => rmSync(home, { recursive: true }));
   const bin = path.join(home, "bin");
   mkdirSync(bin);
-  // 진짜 클립보드는 건드리지 않는다.
-  writeFileSync(path.join(bin, "pbcopy"), `#!/bin/sh\ncat > '${home}/clipboard'\n`, { mode: 0o755 });
   symlinkSync(process.execPath, path.join(bin, "node"));
   const keyFile = path.join(home, ".config/mailbox/naru.key");
   if (key) {
@@ -68,32 +66,4 @@ test("check는 닿지 않거나 답이 없어도 10초 안에 1로 끝난다", a
   const began = Date.now();
   assert.equal((await sandbox(t, { key: "k".repeat(40), url: `http://127.0.0.1:${silent.address().port}` }).run("check")).code, 1);
   assert.ok(Date.now() - began < 10_000);
-});
-
-test("new-key는 열쇠를 화면에 보이고, naru만 저장한다", async (t) => {
-  const { home, keyFile, run } = sandbox(t);
-  const shown = ({ output }) => /^[\w-]{43}$/m.exec(output)?.[0];
-  const keys = new Set();
-  for (const name of ["muse", "pickle", "duet", "dots"]) {
-    const result = await run("new-key", name);
-    assert.equal(result.code, 0);
-    assert.match(result.output, new RegExp(`KEY_${name.toUpperCase()}`));
-    keys.add(shown(result));
-    assert.ok(!existsSync(keyFile));
-  }
-  const naru = await run("new-key", "naru");
-  assert.equal(naru.code, 0);
-  assert.equal(readFileSync(keyFile, "utf8"), shown(naru));
-  assert.equal(statSync(keyFile).mode & 0o777, 0o600);
-  keys.add(shown(naru));
-  assert.equal(keys.size, 5);
-  assert.ok(!keys.has(undefined));
-
-  const again = await run("new-key", "naru");
-  assert.equal(again.code, 1, "있는 열쇠를 덮어쓰지 않는다");
-  assert.equal(shown(again), undefined);
-  assert.equal(readFileSync(keyFile, "utf8"), shown(naru));
-  assert.equal((await run("new-key", "nobody")).code, 1);
-  assert.equal((await run("new-key", "owner")).code, 1, "owner는 패스키로 들어간다");
-  assert.ok(!existsSync(path.join(home, "clipboard")), "클립보드는 쓰지 않는다");
 });

@@ -35,6 +35,13 @@ export class Store {
         seen_at INTEGER NOT NULL,
         bell_at INTEGER
       ) STRICT;
+      CREATE TABLE IF NOT EXISTS bots (
+        name TEXT PRIMARY KEY,
+        label TEXT NOT NULL,
+        key_hash BLOB UNIQUE,
+        bell_id TEXT UNIQUE,
+        created_at INTEGER NOT NULL
+      ) STRICT;
       CREATE TABLE IF NOT EXISTS owner (
         only INTEGER PRIMARY KEY CHECK (only = 1),
         reset INTEGER NOT NULL,
@@ -66,6 +73,12 @@ export class Store {
       clean: sql("DELETE FROM messages WHERE read_at < ? OR (read_at IS NULL AND created_at < ?)"),
       visits: sql("SELECT * FROM visits"),
       saveVisit: sql("INSERT OR REPLACE INTO visits (bot, seen_at, bell_at) VALUES (?, ?, ?)"),
+      forgetVisit: sql("DELETE FROM visits WHERE bot = ?"),
+      bots: sql("SELECT name, label, key_hash AS keyHash, bell_id AS bellId, created_at AS createdAt FROM bots ORDER BY created_at, rowid"),
+      saveBot: sql(`INSERT INTO bots (name, label, key_hash, bell_id, created_at) VALUES (?, ?, ?, ?, ?)
+        ON CONFLICT (name) DO UPDATE SET label = excluded.label, key_hash = excluded.key_hash,
+          bell_id = excluded.bell_id, created_at = excluded.created_at`),
+      retireBot: sql("UPDATE bots SET key_hash = NULL, bell_id = NULL WHERE name = ?"),
       owner: sql("SELECT * FROM owner"),
       keepReset: sql("UPDATE owner SET reset = ?"),
       newOwner: sql("INSERT OR REPLACE INTO owner (only, reset, user_id, cookie_secret) VALUES (1, ?, ?, ?)"),
@@ -135,6 +148,31 @@ export class Store {
 
   saveVisit(bot, { seenAt, bellAt }) {
     this.sql.saveVisit.run(bot, seenAt, bellAt);
+  }
+
+  forgetVisit(bot) {
+    this.sql.forgetVisit.run(bot);
+  }
+
+  bots() {
+    return this.sql.bots.all();
+  }
+
+  // 여럿이면 모두 들어가거나 하나도 안 들어간다.
+  saveBots(rows) {
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      for (const { name, label, keyHash, bellId, createdAt } of rows) this.sql.saveBot.run(name, label, keyHash, bellId, createdAt);
+      this.db.exec("COMMIT");
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
+  // 열쇠와 초인종만 없앤다. 줄은 남겨 지난 대화에 이름을 보이고, 다시 옮겨지는 것도 막는다.
+  retireBot(name) {
+    this.sql.retireBot.run(name);
   }
 
   // 재설정 숫자가 커졌을 때만 패스키와 로그인을 지운다. 작아진 것은 예전 설정으로 배포한 것이라 숫자만 따라간다.

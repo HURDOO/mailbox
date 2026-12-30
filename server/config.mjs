@@ -1,13 +1,4 @@
-import { createHash, createHmac } from "node:crypto";
 import { BlockList, isIP } from "node:net";
-
-export const BOT_NAMES = ["naru", "muse", "pickle", "duet", "dots"];
-const REQUIRED = new Set(["naru", "muse"]);
-
-export const sha256 = (value) => createHash("sha256").update(value).digest();
-
-// 초인종 주소는 열쇠에서 한 방향으로 만든다. 열쇠를 바꾸면 주소도 바뀐다.
-const bellId = (key) => createHmac("sha256", key).update("mailbox-bell-v1").digest("base64url").slice(0, 32);
 
 function positiveInteger(env, name, fallback) {
   const value = env[name] || String(fallback);
@@ -29,26 +20,10 @@ function networks(env, name) {
 
 // 오류에는 이름만 적고 값은 적지 않는다.
 export function loadConfig(env) {
-  const bots = [];
-  for (const name of BOT_NAMES) {
-    const variable = `KEY_${name.toUpperCase()}`;
-    const key = env[variable];
-    if (!key) {
-      if (REQUIRED.has(name)) throw new Error(`${variable}: 값이 필요합니다.`);
-      continue;
-    }
-    if (!/^[\x21-\x7e]{32,}$/.test(key)) {
-      throw new Error(`${variable}: 공백 없는 영문·숫자·기호 32자 이상이어야 합니다.`);
-    }
-    const keyHash = sha256(key);
-    const same = bots.find((bot) => bot.keyHash.equals(keyHash));
-    if (same) throw new Error(`${variable}: KEY_${same.name.toUpperCase()}와 값이 같습니다.`);
-    const id = bellId(key);
-    bots.push({ name, keyHash, bellId: id, bellHash: sha256(id) });
-  }
   const port = positiveInteger(env, "PORT", 3000);
   return {
-    bots,
+    // 봇 목록이 비어 있는 첫 시작에만 DB로 옮긴다(bots.mjs).
+    legacyKeys: Object.entries(env).filter(([name, value]) => /^KEY_[A-Z]/.test(name) && value),
     ownerNetworks: networks(env, "OWNER_NETWORKS"),
     passkeyReset: positiveInteger(env, "OWNER_PASSKEY_RESET", 1),
     host: env.HOST || "127.0.0.1",

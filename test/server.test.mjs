@@ -5,32 +5,10 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { loadConfig } from "../server/config.mjs";
 import { sleep, start, testKey } from "./helpers.mjs";
 
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
-
-test("열쇠 설정이 잘못되면 값을 적지 않고 거절한다", () => {
-  const good = { KEY_NARU: testKey(), KEY_MUSE: testKey() };
-  assert.deepEqual(loadConfig(good).bots.map(({ name }) => name), ["naru", "muse"]);
-  assert.deepEqual(loadConfig({ ...good, KEY_DUET: testKey(), KEY_PICKLE: "" }).bots.map(({ name }) => name), ["naru", "muse", "duet"]);
-  const bad = [
-    [{ KEY_NARU: good.KEY_NARU }, /KEY_MUSE/],
-    [{ ...good, KEY_MUSE: "short-secret-value" }, /KEY_MUSE/],
-    [{ ...good, KEY_PICKLE: good.KEY_NARU }, /KEY_PICKLE.*KEY_NARU/],
-    [{ ...good, KEY_DUET: `${testKey()} x` }, /KEY_DUET/],
-    [{ ...good, SEND_LIMIT_PER_HOUR: "0" }, /SEND_LIMIT_PER_HOUR/],
-    [{ ...good, KEEP_READ_DAYS: "x" }, /KEEP_READ_DAYS/],
-  ];
-  for (const [env, pattern] of bad) {
-    assert.throws(() => loadConfig(env), (error) => {
-      assert.match(error.message, pattern);
-      for (const [name, value] of Object.entries(env)) if (name.startsWith("KEY_")) assert.ok(!error.message.includes(value));
-      return true;
-    });
-  }
-});
 
 test("보내고, 읽고, 답하고, 읽음 처리한다", async (t) => {
   const { naru, muse } = await start(t);
@@ -342,18 +320,41 @@ test("실제 프로세스: 재시작해도 남고, 꺼질 때 붙든 요청을 �
   assert.equal(await second.exited, 0);
 });
 
+const docScripts = () => [...readFileSync(new URL("../docs/bots.md", import.meta.url), "utf8").matchAll(/```sh\n([\s\S]*?)```/g)]
+  .map(([, script]) => (address) => script.replace("여기에 초인종 주소", address));
+
 test("docs/bots.md의 초인종 반복문이 새 말에 끝난다", async (t) => {
   const { port, naru, muse } = await start(t);
-  const doc = readFileSync(new URL("../docs/bots.md", import.meta.url), "utf8");
-  const script = /```sh\n([\s\S]*?)```/.exec(doc)[1].replace("여기에 초인종 주소", `http://127.0.0.1:${port}${await muse.bell()}`);
-  const child = spawn("sh", ["-c", script]);
-  t.after(() => child.kill("SIGKILL"));
-  let output = "";
-  child.stdout.on("data", (chunk) => { output += chunk; });
-  const exited = new Promise((resolve) => child.on("exit", resolve));
+  const base = `http://127.0.0.1:${port}`;
+  const run = async (address) => {
+    const child = spawn("sh", ["-c", docScripts()[0](address)]);
+    t.after(() => child.kill("SIGKILL"));
+    let output = "";
+    child.stdout.on("data", (chunk) => { output += chunk; });
+    return { child, done: new Promise((resolve) => child.on("close", (code) => resolve([code, output]))) };
+  };
+  const { child, done } = await run(`${base}${await muse.bell()}`);
   await sleep(500);
   assert.equal(child.exitCode, null);
   await naru.send("muse", "일어나");
-  assert.equal(await exited, 0);
-  assert.equal(output, "새 말이 왔습니다.\n");
+  assert.deepEqual(await done, [0, "새 말이 왔습니다.\n"]);
+  const gone = await (await run(`${base}/bell/${"A".repeat(32)}`)).done;
+  assert.equal(gone[0], 1);
+  assert.match(gone[1], /바뀌었습니다/);
+});
+
+test("docs/bots.md의 정기 확인은 새 말이 있을 때만 출력한다", async (t) => {
+  const { port, naru, muse } = await start(t);
+  const run = (address) => new Promise((resolve) => {
+    const child = spawn("sh", ["-c", docScripts()[1](address)]);
+    let output = "";
+    child.stdout.on("data", (chunk) => { output += chunk; });
+    child.on("close", () => resolve(output));
+  });
+  const bell = `http://127.0.0.1:${port}${await muse.bell()}`;
+  assert.equal(await run(bell), "");
+  await naru.send("muse", "일어나");
+  assert.equal(await run(bell), "새 말이 왔습니다.\n");
+  assert.match(await run(`http://127.0.0.1:${port}/bell/${"A".repeat(32)}`), /바뀌었습니다/);
+  assert.equal(await run("http://127.0.0.1:1/bell/x"), "", "닿지 않으면 깨우지 않는다");
 });
