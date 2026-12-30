@@ -40,7 +40,7 @@ test("봇이 없어도 뜨고, 추가한 열쇠로 바로 왕복한다", async (
   assert.match(made.body.key, /^[\w-]{43}$/);
   const guide = made.body.guide;
   assert.ok(!guide.includes(made.body.key));
-  for (const part of [ORIGIN, "https://raw.githubusercontent.com/hurdoo/mailbox/main/docs/bots.md", "MAILBOX_KEY", "피클", "pickle"]) assert.ok(guide.includes(part), part);
+  for (const part of [ORIGIN, "https://raw.githubusercontent.com/hurdoo/mailbox/main/docs/bots.md", "MAILBOX_KEY", "커넥터 설정", "my_info", "피클", "pickle"]) assert.ok(guide.includes(part), part);
 
   const pickle = as(made.body.key);
   assert.deepEqual((await pickle.me()).body.peers, []);

@@ -2,11 +2,14 @@ import { randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 import { isIP } from "node:net";
 import { Bots, guideFor } from "./bots.mjs";
+import { answerMcp, parseError } from "./mcp.mjs";
 import { CLEAR_COOKIE, Owner, PAGES } from "./owner.mjs";
 import { Store } from "./store.mjs";
 import { PasskeyError } from "./webauthn.mjs";
 
 const MAX_BODY = 16 * 1024;
+// MCP는 겉봉이 붙고 한글을 \uXXXX(6바이트)로 보내는 클라이언트도 있다. 안에 든 내용은 풀어서 MAX_BODY로 잰다.
+const MAX_MCP_BODY = 64 * 1024;
 const MAX_TEXT = 8000;
 const MINUTE = 60_000;
 // 1분에 받는 수. 초인종은 있는 것끼리 따로 세어, 남이 틀린 주소를 두드려도 막히지 않는다.
@@ -140,6 +143,70 @@ export function createApp(config, { now = Date.now, log = console.log } = {}) {
     for (const waiting of Object.values(bot.held)) for (const done of [...waiting]) done();
   }
 
+  // 봇이 하는 일 넷. /api/와 /mcp가 같은 것을 쓴다. 누구인지는 열쇠로 정해 넘긴다.
+  const actions = {
+    me: (bot) => ({
+      name: bot.name,
+      peers: bots.list().map(({ name }) => name).filter((name) => name !== bot.name),
+      unread: store.unreadCount(bot.name),
+      bell: `${config.baseUrl}/bell/${bot.bellId}`,
+    }),
+
+    read: ({ name }) => ({ messages: store.unread(name) }),
+
+    send({ name }, input) {
+      const message = checkMessage(input);
+      if (message.to === name || !bots.has(message.to)) throw new HttpError(404, "unknown_bot");
+      const result = store.send(name, message);
+      if (result.error === "too_many_messages") throw tooMany(result.error, result.retryAt);
+      if (result.error === "client_id_reused") throw new HttpError(409, result.error);
+      if (result.error) throw new HttpError(400, result.error);
+      const sent = { id: result.id, createdAt: new Date(result.createdAt).toISOString() };
+      if (result.duplicate) return { ...sent, duplicate: true };
+      release(bots.get(message.to));
+      changed();
+      return sent;
+    },
+
+    ack({ name }, { ids }) {
+      const valid = Array.isArray(ids) && ids.length > 0 && ids.length <= 100 && ids.every((id) => typeof id === "string");
+      if (!valid) throw new HttpError(400, "invalid_ids");
+      const acked = store.ack(name, ids);
+      changed();
+      return { acked };
+    },
+  };
+
+  // 브라우저가 붙이는 Origin은 우리 주소와 Claude의 것만 받는다. 서버끼리 부를 때는 보통 없다.
+  const origins = new Set([new URL(config.baseUrl).origin, "https://claude.ai", "https://claude.com"]);
+
+  // 도구가 거절한 것은 봇이 읽고 고칠 수 있게 결과로 돌려준다.
+  function useTool(bot, action, input) {
+    try {
+      if (Buffer.byteLength(JSON.stringify(input)) > MAX_BODY) throw new HttpError(413, "body_too_large");
+      return { value: actions[action](bot, input) };
+    } catch (error) {
+      if (!(error instanceof HttpError)) throw error;
+      return { value: error.body, failed: true };
+    }
+  }
+
+  async function mcp({ req, context }) {
+    const { origin } = req.headers;
+    if (origin !== undefined && !origins.has(origin)) throw new HttpError(403, "forbidden_origin");
+    if (req.method !== "POST") throw new HttpError(405, "method_not_allowed", {}, { allow: "POST" });
+    const bot = authenticate(req, context);
+    let body;
+    try {
+      body = await readBody(req, MAX_MCP_BODY);
+    } catch (error) {
+      if (error.body?.error === "invalid_json") return parseError();
+      throw error;
+    }
+    stillCurrent(bot);
+    return answerMcp(req.headers, body, (action, input) => useTool(bot, action, input));
+  }
+
   const handlers = {
     "GET /healthz": () => {
       store.ping();
@@ -148,54 +215,33 @@ export function createApp(config, { now = Date.now, log = console.log } = {}) {
 
     "GET /api/me": ({ req, context }) => {
       const bot = authenticate(req, context);
-      return [200, {
-        name: bot.name,
-        peers: bots.list().map(({ name }) => name).filter((name) => name !== bot.name),
-        unread: store.unreadCount(bot.name),
-        bell: `${config.baseUrl}/bell/${bot.bellId}`,
-      }];
+      return [200, actions.me(bot)];
     },
 
     "GET /api/messages": async ({ req, res, query, context }) => {
       const bot = authenticate(req, context);
-      const { name } = bot;
       const seconds = waitSeconds(query);
-      let messages = store.unread(name);
-      if (!messages.length && seconds && !closing) {
+      if (seconds && !store.unreadCount(bot.name) && !closing) {
         await hold(bot.held.read, MAX_HELD, seconds, res);
         if (res.destroyed) return null;
         stillCurrent(bot);
-        messages = store.unread(name);
       }
-      return [200, { messages }];
+      return [200, actions.read(bot)];
     },
 
     "POST /api/messages": async ({ req, context }) => {
       const bot = authenticate(req, context);
-      const { name } = bot;
-      const message = checkMessage(await readJson(req));
+      const input = await readJson(req);
       stillCurrent(bot);
-      if (message.to === name || !bots.has(message.to)) throw new HttpError(404, "unknown_bot");
-      const result = store.send(name, message);
-      if (result.error === "too_many_messages") throw tooMany(result.error, result.retryAt);
-      if (result.error === "client_id_reused") throw new HttpError(409, result.error);
-      if (result.error) throw new HttpError(400, result.error);
-      const body = { id: result.id, createdAt: new Date(result.createdAt).toISOString() };
-      if (result.duplicate) return [200, { ...body, duplicate: true }];
-      release(bots.get(message.to));
-      changed();
-      return [201, body];
+      const sent = actions.send(bot, input);
+      return [sent.duplicate ? 200 : 201, sent];
     },
 
     "POST /api/messages/ack": async ({ req, context }) => {
       const bot = authenticate(req, context);
-      const { ids } = await readJson(req);
+      const input = await readJson(req);
       stillCurrent(bot);
-      const valid = Array.isArray(ids) && ids.length > 0 && ids.length <= 100 && ids.every((id) => typeof id === "string");
-      if (!valid) throw new HttpError(400, "invalid_ids");
-      const acked = store.ack(bot.name, ids);
-      changed();
-      return [200, { acked }];
+      return [200, actions.ack(bot, input)];
     },
 
     "GET /bell/***": async ({ res, bellId, query, context }) => {
@@ -319,7 +365,7 @@ export function createApp(config, { now = Date.now, log = console.log } = {}) {
     const bellId = /^\/bell\/([\w-]{32})$/.exec(path)?.[1];
     const route = `${req.method} ${bellId ? "/bell/***" : path}`;
     const forOwner = Object.hasOwn(ownerHandlers, route) && isInside(req);
-    const handler = Object.hasOwn(handlers, route) ? handlers[route] : forOwner ? ownerHandlers[route] : null;
+    const handler = path === "/mcp" ? mcp : Object.hasOwn(handlers, route) ? handlers[route] : forOwner ? ownerHandlers[route] : null;
     const context = { bot: "-" };
     res.on("close", () => {
       if (route === "GET /healthz" && res.statusCode === 200) return;
@@ -407,22 +453,25 @@ function readSeq(query, name, fallback) {
   return Number(value);
 }
 
-async function readJson(req) {
+async function readBody(req, max) {
   const chunks = [];
   let size = 0;
-  if (Number(req.headers["content-length"]) > MAX_BODY) throw new HttpError(413, "body_too_large");
+  if (Number(req.headers["content-length"]) > max) throw new HttpError(413, "body_too_large");
   // 도중에 멈춰도 답을 보낼 수 있게 소켓은 닫지 않는다.
   for await (const chunk of req.iterator({ destroyOnReturn: false })) {
     size += chunk.length;
-    if (size > MAX_BODY) throw new HttpError(413, "body_too_large");
+    if (size > max) throw new HttpError(413, "body_too_large");
     chunks.push(chunk);
   }
-  let value;
   try {
-    value = JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks)));
+    return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks)));
   } catch {
     throw new HttpError(400, "invalid_json");
   }
+}
+
+async function readJson(req) {
+  const value = await readBody(req, MAX_BODY);
   if (value === null || typeof value !== "object" || Array.isArray(value)) throw new HttpError(400, "invalid_json");
   return value;
 }

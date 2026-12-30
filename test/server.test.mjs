@@ -320,33 +320,34 @@ test("실제 프로세스: 재시작해도 남고, 꺼질 때 붙든 요청을 �
   assert.equal(await second.exited, 0);
 });
 
-const docScripts = () => [...readFileSync(new URL("../docs/bots.md", import.meta.url), "utf8").matchAll(/```sh\n([\s\S]*?)```/g)]
-  .map(([, script]) => (address) => script.replace("여기에 초인종 주소", address));
+const docScripts = (file) => [...readFileSync(new URL(`../docs/${file}`, import.meta.url), "utf8").matchAll(/```sh\n([\s\S]*?)```/g)].map(([, script]) => script);
 
-test("docs/bots.md의 초인종 반복문이 새 말에 끝난다", async (t) => {
-  const { port, naru, muse } = await start(t);
-  const base = `http://127.0.0.1:${port}`;
-  const run = async (address) => {
-    const child = spawn("sh", ["-c", docScripts()[0](address)]);
-    t.after(() => child.kill("SIGKILL"));
-    let output = "";
-    child.stdout.on("data", (chunk) => { output += chunk; });
-    return { child, done: new Promise((resolve) => child.on("close", (code) => resolve([code, output]))) };
-  };
-  const { child, done } = await run(`${base}${await muse.bell()}`);
-  await sleep(500);
-  assert.equal(child.exitCode, null);
-  await naru.send("muse", "일어나");
-  assert.deepEqual(await done, [0, "새 말이 왔습니다.\n"]);
-  const gone = await (await run(`${base}/bell/${"A".repeat(32)}`)).done;
-  assert.equal(gone[0], 1);
-  assert.match(gone[1], /바뀌었습니다/);
-});
+for (const file of ["bots.md", "duet.md"]) {
+  test(`docs/${file}의 초인종 반복문이 새 말에 끝난다`, async (t) => {
+    const { port, naru, muse } = await start(t);
+    const base = `http://127.0.0.1:${port}`;
+    const run = async (address) => {
+      const child = spawn("sh", ["-c", docScripts(file)[0].replace("여기에 초인종 주소", address)]);
+      t.after(() => child.kill("SIGKILL"));
+      let output = "";
+      child.stdout.on("data", (chunk) => { output += chunk; });
+      return { child, done: new Promise((resolve) => child.on("close", (code) => resolve([code, output]))) };
+    };
+    const { child, done } = await run(`${base}${await muse.bell()}`);
+    await sleep(500);
+    assert.equal(child.exitCode, null);
+    await naru.send("muse", "일어나");
+    assert.deepEqual(await done, [0, "새 말이 왔습니다.\n"]);
+    const gone = await (await run(`${base}/bell/${"A".repeat(32)}`)).done;
+    assert.equal(gone[0], 1);
+    assert.match(gone[1], /바뀌었습니다/);
+  });
+}
 
 test("docs/bots.md의 정기 확인은 새 말이 있을 때만 출력한다", async (t) => {
   const { port, naru, muse } = await start(t);
   const run = (address) => new Promise((resolve) => {
-    const child = spawn("sh", ["-c", docScripts()[1](address)]);
+    const child = spawn("sh", ["-c", docScripts("bots.md")[1].replace("여기에 초인종 주소", address)]);
     let output = "";
     child.stdout.on("data", (chunk) => { output += chunk; });
     child.on("close", () => resolve(output));
@@ -357,4 +358,9 @@ test("docs/bots.md의 정기 확인은 새 말이 있을 때만 출력한다", a
   assert.equal(await run(bell), "새 말이 왔습니다.\n");
   assert.match(await run(`http://127.0.0.1:${port}/bell/${"A".repeat(32)}`), /바뀌었습니다/);
   assert.equal(await run("http://127.0.0.1:1/bell/x"), "", "닿지 않으면 깨우지 않는다");
+});
+
+test("docs/duet.md의 초인종은 최대 시간과 끝말만 다르다", () => {
+  assert.equal(docScripts("duet.md")[0], docScripts("bots.md")[0]
+    .replace("21600 ))   # 최대 6시간", "6600 ))   # 최대 110분").replace("6시간 동안", "110분 동안").replaceAll("/api/me를", "my_info를"));
 });

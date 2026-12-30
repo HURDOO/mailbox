@@ -83,10 +83,11 @@
   </form>
 </dialog>
 
-<dialog id="new-key" aria-labelledby="new-key-title">
+<dialog id="new-key" closedby="none" aria-labelledby="new-key-title">
   <h2 id="new-key-title"></h2>
   <p><strong>열쇠는 지금 한 번만 보여요.</strong> 닫으면 다시 볼 수 없어요.</p>
   <h3>1. 봇의 비밀 저장소에 <code>MAILBOX_KEY</code>라는 이름으로 넣기</h3>
+  <p class="hint">커넥터로 쓰는 봇이면 커넥터 설정에 넣어요.</p>
   <input id="key-value" readonly aria-label="열쇠" autocomplete="off">
   <button id="copy-key" type="button" class="main">열쇠 복사</button>
   <h3>2. 봇에게 이 안내를 보내기</h3>
