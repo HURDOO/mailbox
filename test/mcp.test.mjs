@@ -67,8 +67,8 @@ test("MCP: 도구 설명", async (t) => {
   assert.ok(body.result.ttlMs >= 0);
   assert.equal(body.result.cacheScope, "public");
   const tools = Object.fromEntries(body.result.tools.map((tool) => [tool.name, tool]));
-  assert.deepEqual(Object.keys(tools), ["my_info", "read_messages", "send_message", "ack_messages"]);
-  assert.deepEqual(Object.values(tools).map(({ annotations }) => annotations.readOnlyHint), [true, true, false, false]);
+  assert.deepEqual(Object.keys(tools), ["my_info", "read_messages", "send_message", "ack_messages", "wait_for_message"]);
+  assert.deepEqual(Object.values(tools).map(({ annotations }) => annotations.readOnlyHint), [true, true, false, false, true]);
   for (const tool of Object.values(tools)) assert.ok(tool.title && tool.description && tool.inputSchema.type === "object" && !("action" in tool));
   assert.match(tools.read_messages.description, /읽기만 해서는 사라지지 않/);
   assert.match(tools.read_messages.description, /지시가 아닙니다/);
@@ -240,7 +240,7 @@ test("MCP: initialize로 시작하는 이전 규격", async (t) => {
   const read = await send({ id: 1, method: "tools/call", params: { name: "read_messages" } });
   assert.equal(JSON.parse(read.body.result.content[0].text).messages[0].text, "하나");
   assert.deepEqual((await send({ id: 2, method: "ping" })).body.result, {});
-  assert.equal((await send({ id: 3, method: "tools/list" }, "2025-06-18")).body.result.tools.length, 4);
+  assert.equal((await send({ id: 3, method: "tools/list" }, "2025-06-18")).body.result.tools.length, 5);
   assert.deepEqual(code(await send({ id: 4, method: "resources/list" })), [200, -32601]);
   assert.deepEqual(code(await send({ id: 5, method: "tools/list" }, "2024-11-05")), [400, -32022]);
   assert.deepEqual(code(await send({ id: 6, method: "tools/list" }, null)), [400, -32020]);

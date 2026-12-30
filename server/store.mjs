@@ -2,6 +2,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { KEEP_WAIT } from "./waits.mjs";
 
 const HOUR = 3_600_000;
 const DAY = 24 * HOUR;
@@ -49,6 +50,14 @@ export class Store {
         hash BLOB NOT NULL,
         expires_at INTEGER NOT NULL,
         used_at INTEGER
+      ) STRICT;
+      CREATE TABLE IF NOT EXISTS waits (
+        id TEXT PRIMARY KEY,
+        key_hash BLOB NOT NULL,
+        created_at INTEGER NOT NULL,
+        ended_at INTEGER,
+        outcome TEXT,
+        unread INTEGER NOT NULL DEFAULT 0
       ) STRICT;
       CREATE TABLE IF NOT EXISTS owner (
         only INTEGER PRIMARY KEY CHECK (only = 1),
@@ -100,6 +109,13 @@ export class Store {
       saveCode: sql("INSERT OR REPLACE INTO codes (bot, hash, expires_at) VALUES (?, ?, ?)"),
       useCode: sql("UPDATE codes SET used_at = ? WHERE hash = ? AND used_at IS NULL AND expires_at > ? RETURNING bot"),
       dropCode: sql("DELETE FROM codes WHERE bot = ?"),
+      wait: sql(`SELECT id, created_at AS createdAt, ended_at AS endedAt, outcome, unread FROM waits WHERE id = ? AND key_hash = ?`),
+      openWait: sql(`SELECT id, created_at AS createdAt, ended_at AS endedAt, outcome, unread FROM waits
+        WHERE key_hash = ? AND outcome IS NULL`),
+      addWait: sql("INSERT INTO waits (id, key_hash, created_at) VALUES (?, ?, ?)"),
+      endWait: sql("UPDATE waits SET ended_at = ?, outcome = ?, unread = ? WHERE id = ?"),
+      cleanWaits: sql("DELETE FROM waits WHERE created_at < ?"),
+      dropLostWaits: sql("DELETE FROM waits WHERE key_hash NOT IN (SELECT key_hash FROM bots WHERE key_hash IS NOT NULL)"),
       owner: sql("SELECT * FROM owner"),
       keepReset: sql("UPDATE owner SET reset = ?"),
       newOwner: sql("INSERT OR REPLACE INTO owner (only, reset, user_id, cookie_secret) VALUES (1, ?, ?, ?)"),
@@ -223,6 +239,7 @@ export class Store {
     this.db.exec("BEGIN IMMEDIATE");
     try {
       for (const { name, label, keyHash, bellId, createdAt } of rows) this.sql.saveBot.run(name, label, keyHash, bellId, createdAt);
+      this.sql.dropLostWaits.run();
       this.db.exec("COMMIT");
     } catch (error) {
       this.db.exec("ROLLBACK");
@@ -233,6 +250,23 @@ export class Store {
   // 열쇠와 초인종만 없앤다. 줄은 남겨 지난 대화에 이름을 보이고, 다시 옮겨지는 것도 막는다.
   retireBot(name) {
     this.sql.retireBot.run(name);
+    this.sql.dropLostWaits.run();
+  }
+
+  wait(id, keyHash) {
+    return this.sql.wait.get(id, keyHash);
+  }
+
+  openWait(keyHash) {
+    return this.sql.openWait.get(keyHash);
+  }
+
+  addWait(keyHash, { id, createdAt }) {
+    this.sql.addWait.run(id, keyHash, createdAt);
+  }
+
+  endWait({ id, endedAt, outcome, unread }) {
+    this.sql.endWait.run(endedAt, outcome, unread, id);
   }
 
   // 재설정 숫자가 커졌을 때만 패스키와 로그인을 지운다. 작아진 것은 예전 설정으로 배포한 것이라 숫자만 따라간다.
@@ -301,6 +335,8 @@ export class Store {
   clean() {
     const now = this.now();
     this.sql.clean.run(now - this.config.keepReadDays * DAY, now - this.config.keepUnreadDays * DAY);
+    this.sql.cleanWaits.run(now - KEEP_WAIT);
+    this.sql.dropLostWaits.run(); // 이전 이미지로 되돌린 사이에 열쇠가 바뀐 것
   }
 
   ping() {

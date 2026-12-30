@@ -7,6 +7,7 @@ import { Mailer } from "./mailer.mjs";
 import { answerMcp, parseError } from "./mcp.mjs";
 import { CLEAR_COOKIE, Owner, PAGES } from "./owner.mjs";
 import { Store } from "./store.mjs";
+import { POLL_GAP, Waits } from "./waits.mjs";
 import { PasskeyError } from "./webauthn.mjs";
 
 const MAX_BODY = 16 * 1024;
@@ -32,6 +33,7 @@ export function createApp(config, { now = Date.now, log = console.log, google, m
   const store = new Store(config, now);
   const windows = new Map();
   const bots = new Bots(store, config.legacyKeys, now);
+  const waits = new Waits(store, now);
   const owner = new Owner(config, store, now);
   if (owner.wiped) log(`${new Date(now()).toISOString()} passkeys reset`);
   const gmail = config.gmail.setting ? new Gmail(config.gmail.setting, { now, ...google }) : null;
@@ -203,6 +205,28 @@ export function createApp(config, { now = Date.now, log = console.log, google, m
     }
   }
 
+  // 물어보러 온 것은 초인종을 누르러 온 것과 같다. 다음에 물어볼 때까지 기다리는 것으로 본다.
+  function showWait(bot, wait) {
+    if (wait) {
+      const wasWaiting = isWaiting(bot);
+      if (!wait.outcome) visit(bot, true);
+      bot.bellUntil = wait.outcome ? 0 : now() + POLL_GAP;
+      if (isWaiting(bot) !== wasWaiting) changed();
+    }
+    return wait;
+  }
+
+  const serve = (bot) => ({
+    useTool: (action, input) => useTool(bot, action, input),
+    startWait() {
+      const result = waits.start(bot);
+      showWait(bot, result.wait);
+      return result;
+    },
+    getWait: (id) => showWait(bot, waits.get(bot, id)),
+    cancelWait: (id) => showWait(bot, waits.cancel(bot, id)),
+  });
+
   async function mcp({ req, context }) {
     const { origin } = req.headers;
     if (origin !== undefined && !origins.has(origin)) throw new HttpError(403, "forbidden_origin");
@@ -216,7 +240,7 @@ export function createApp(config, { now = Date.now, log = console.log, google, m
       throw error;
     }
     stillCurrent(bot);
-    return answerMcp(req.headers, body, (action, input) => useTool(bot, action, input));
+    return answerMcp(req.headers, body, serve(bot));
   }
 
   const handlers = {

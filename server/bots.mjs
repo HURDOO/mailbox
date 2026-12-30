@@ -216,7 +216,7 @@ ${claimCommand(baseUrl, code)}
   const start = from ? `처음 한 번
 1. 쓰는 법을 읽고 GET /api/me(커넥터에서는 my_info)로 이름이 ${name}인지 확인하세요. 안 읽은 말이 있으면 읽고 처리하세요.
 ${peer ? `2. ${peer}에게 시험 글을 하나 보내세요.\n3.` : "2."} 메일을 지켜보기 시작했으면 준비됐다고만 알려 주세요.`
-    : `쓰는 법을 읽고 GET /api/me(커넥터에서는 my_info)로 이름이 ${name}인지 확인한 뒤, 거기 나온 초인종 주소로 새 말을 기다릴 준비를 해 주세요.`;
+    : `쓰는 법을 읽고 GET /api/me(커넥터에서는 my_info)로 이름이 ${name}인지 확인한 뒤, 거기 나온 초인종 주소로 새 말을 기다릴 준비를 해 주세요. 커넥터에서는 초인종 대신 wait_for_message로 기다립니다.`;
   return `${[
     intro,
     `- 우체통 주소: ${baseUrl}\n- 쓰는 법: ${GUIDE}\n- 열쇠: ${key}`,
