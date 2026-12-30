@@ -47,6 +47,16 @@ test("check, read, ack, send", async (t) => {
   writeFileSync(path.join(home, "글.txt"), "파일로 보낸 글");
   assert.equal((await run("send", "muse", "--file", path.join(home, "글.txt"))).code, 0);
   assert.equal((await muse.read()).body.messages[0].text, "파일로 보낸 글");
+  const file = path.join(home, "글.txt");
+  assert.equal((await run("send", "muse", "--file", file, "--reply-to", id)).code, 0);
+  assert.equal((await muse.read()).body.messages[1].replyTo, id);
+  const missing = await run("send", "muse", "--file", file, "--reply-to", "no-such-id");
+  assert.equal(missing.code, 1);
+  assert.match(missing.output, /unknown_reply_to/);
+  for (const extra of [["--reply-to"], ["--reply-to", ""], ["--nothing"], ["pickle"]]) {
+    assert.match((await run("send", "muse", "--file", file, ...extra)).output, /^사용법/, extra.join(" "));
+  }
+  assert.equal((await muse.read()).body.messages.length, 2);
   assert.equal((await run("send", "nobody", "--file", path.join(home, "글.txt"))).code, 1);
   assert.equal((await run("send", "muse")).code, 1);
   assert.equal((await run("nothing")).code, 1);

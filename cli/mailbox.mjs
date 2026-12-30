@@ -3,12 +3,14 @@ import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "no
 import { homedir } from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { parseArgs } from "node:util";
 
 const USAGE = `사용법:
   mailbox check                      읽지 않은 말이 있으면 0, 없거나 닿지 않으면 1
   mailbox read                       읽지 않은 말을 JSON으로 출력
   mailbox ack <id...>                읽음 처리
-  mailbox send <봇> --file <파일>    보내기
+  mailbox send <봇> --file <파일> [--reply-to <id>]
+                                     보내기 (--reply-to는 받은 메시지에 답할 때)
   mailbox new-key <이름>             새 열쇠를 만들어 화면에 표시 (naru는 파일에도 저장)
 
 주소는 환경변수 MAILBOX_URL로 바꿀 수 있습니다.`;
@@ -51,6 +53,18 @@ async function call(method, route, body) {
   }
 }
 
+function sendOptions(args) {
+  let parsed;
+  try {
+    parsed = parseArgs({ args, allowPositionals: true, options: { file: { type: "string" }, "reply-to": { type: "string" } } });
+  } catch {
+    throw new Failure(USAGE);
+  }
+  const { positionals: [to, ...rest], values: { file, "reply-to": replyTo } } = parsed;
+  if (!to || rest.length || !file || replyTo === "") throw new Failure(USAGE);
+  return { to, file, replyTo };
+}
+
 const print = (value) => console.log(JSON.stringify(value, null, 2));
 
 const commands = {
@@ -67,10 +81,10 @@ const commands = {
     print(await call("POST", "/api/messages/ack", { ids }));
   },
 
-  async send(to, flag, file, ...rest) {
-    if (!to || flag !== "--file" || !file || rest.length) throw new Failure(USAGE);
+  async send(...args) {
+    const { to, file, replyTo } = sendOptions(args);
     // 답을 못 받아 다시 보내도 같은 clientId라 두 번 쌓이지 않는다.
-    const message = { to, text: readFileSync(file, "utf8"), clientId: randomUUID() };
+    const message = { to, text: readFileSync(file, "utf8"), replyTo, clientId: randomUUID() };
     for (let attempt = 1; ; attempt += 1) {
       try {
         return print(await call("POST", "/api/messages", message));

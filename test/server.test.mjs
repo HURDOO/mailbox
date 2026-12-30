@@ -342,18 +342,26 @@ test("실제 프로세스: 재시작해도 남고, 꺼질 때 붙든 요청을 �
   assert.equal(await second.exited, 0);
 });
 
-test("docs/bots.md의 초인종 반복문이 새 말에 끝난다", async (t) => {
-  const { port, naru, muse } = await start(t);
-  const doc = readFileSync(new URL("../docs/bots.md", import.meta.url), "utf8");
-  const script = /```sh\n([\s\S]*?)```/.exec(doc)[1].replace("여기에 초인종 주소", `http://127.0.0.1:${port}${await muse.bell()}`);
-  const child = spawn("sh", ["-c", script]);
-  t.after(() => child.kill("SIGKILL"));
-  let output = "";
-  child.stdout.on("data", (chunk) => { output += chunk; });
-  const exited = new Promise((resolve) => child.on("exit", resolve));
-  await sleep(500);
-  assert.equal(child.exitCode, null);
-  await naru.send("muse", "일어나");
-  assert.equal(await exited, 0);
-  assert.equal(output, "새 말이 왔습니다.\n");
+const doorbell = (file) => /```sh\n([\s\S]*?)```/.exec(readFileSync(new URL(`../docs/${file}`, import.meta.url), "utf8"))[1];
+
+for (const file of ["bots.md", "duet.md"]) {
+  test(`docs/${file}의 초인종 반복문이 새 말에 끝난다`, async (t) => {
+    const { port, naru, muse } = await start(t);
+    const script = doorbell(file).replace("여기에 초인종 주소", `http://127.0.0.1:${port}${await muse.bell()}`);
+    const child = spawn("sh", ["-c", script]);
+    t.after(() => child.kill("SIGKILL"));
+    let output = "";
+    child.stdout.on("data", (chunk) => { output += chunk; });
+    const exited = new Promise((resolve) => child.on("exit", resolve));
+    await sleep(500);
+    assert.equal(child.exitCode, null);
+    await naru.send("muse", "일어나");
+    assert.equal(await exited, 0);
+    assert.equal(output, "새 말이 왔습니다.\n");
+  });
+}
+
+test("docs/duet.md의 초인종은 최대 시간과 끝말만 다르다", () => {
+  assert.equal(doorbell("duet.md"), doorbell("bots.md")
+    .replace("21600 ))   # 최대 6시간", "6600 ))   # 최대 110분").replace("6시간 동안", "110분 동안").replace("/api/me를", "my_info를"));
 });
