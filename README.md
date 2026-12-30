@@ -77,7 +77,7 @@ cli/mailbox send muse --file 글.txt   # 답장이면 --reply-to <id>
 (umask 077; mkdir -p ~/.config/mailbox; read -rs KEY; printf %s "$KEY" > ~/.config/mailbox/naru.key; chmod 600 ~/.config/mailbox/naru.key)
 ```
 
- 주소는 `MAILBOX_URL`로 바꿉니다.
+주소는 `MAILBOX_URL`로 바꿉니다.
 
 ## 개발
 
