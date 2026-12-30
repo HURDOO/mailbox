@@ -47,6 +47,31 @@ function stateOf(bot) {
   return ["away", "자리 비움"];
 }
 
+// 메일을 보내지 못한 까닭과 할 일
+const MAIL_OFF = {
+  missing: "아직 메일을 보낼 수 없어요. 대시보드의 Secrets에 GMAIL_SEND를 넣어 주세요.",
+  invalid: "메일을 보낼 수 없어요. GMAIL_SEND의 값이 잘못됐어요. 권한 도구로 다시 만들어 넣어 주세요.",
+};
+const MAIL_PROBLEMS = {
+  permission: "메일 권한이 끊겼어요. 권한 도구를 다시 실행해 GMAIL_SEND를 바꾸고 다시 배포해 주세요.",
+  api_off: "Gmail API가 꺼져 있어요. Google Cloud에서 켜 주세요.",
+  rejected: "Gmail이 메일을 거절했어요. 알림 메일 주소를 확인해 주세요.",
+  busy: "Gmail이 잠시 받지 않아요. 새 말이 남아 있으면 1시간 안에 다시 보내요.",
+  network: "Google에 닿지 않아요. 우체통이 있는 곳의 인터넷을 확인해 주세요. 새 말이 남아 있으면 1시간 안에 다시 보내요.",
+  unclear: "메일이 갔는지 확인하지 못했어요. 시험 메일을 보내 확인해 주세요.",
+  limit: "하루에 보낼 수 있는 50통을 다 썼어요. 하루가 지나면 다시 보내요.",
+};
+const mailProblem = ({ mail }) => mail && (MAIL_OFF[view.mail.problem] ?? MAIL_PROBLEMS[mail.problem]);
+
+// 한 번만 쓰는 번호가 어떻게 됐는지
+function codeState({ code }) {
+  if (!code) return "";
+  const now = Date.now() + clockGap;
+  if (code.usedAt) return now - code.usedAt < 24 * 60 * MINUTE ? `봇이 번호를 써서 열쇠를 받았어요(${ago(code.usedAt)}).` : "";
+  if (now >= code.expiresAt) return "번호를 쓰지 않은 채 시간이 지났어요. ⋯에서 새 번호를 만들어 주세요.";
+  return `봇이 번호를 쓰기를 기다려요(${Math.ceil((code.expiresAt - now) / MINUTE)}분 남음).`;
+}
+
 function drawBots() {
   $("no-bots").hidden = view.bots.length > 0;
   $("bots").hidden = !view.bots.length;
@@ -67,9 +92,12 @@ function drawBots() {
       facts.append(group);
     };
     fact("마지막으로 온 때", bot.seenAt ? ago(bot.seenAt) : "–");
-    fact("초인종", bot.waiting ? "기다리는 중" : bot.bellAt ? `${ago(bot.bellAt)}까지 기다림` : "기다린 기록 없음");
+    if (bot.mail) fact("알림 메일", bot.mail.sentAt ? `${ago(bot.mail.sentAt)}에 보냄` : "아직 보낸 적 없음");
+    else fact("초인종", bot.waiting ? "기다리는 중" : bot.bellAt ? `${ago(bot.bellAt)}까지 기다림` : "기다린 기록 없음");
     fact("안 읽은 말", `${bot.unread}개`, bot.unread ? "unread" : "");
     item.append(top, facts);
+    if (mailProblem(bot)) item.append(make("p", "problem", mailProblem(bot)));
+    if (codeState(bot)) item.append(make("p", "note", codeState(bot)));
     return item;
   }));
 }
@@ -176,6 +204,8 @@ function drawTalk({ messages, more, unread: latest }) {
 
 function draw() {
   if (!view) return;
+  for (const note of document.querySelectorAll("[data-mail-off]")) note.textContent = MAIL_OFF[view.mail.problem] ?? "";
+  $("code-state").textContent = codeState(view.bots.find(({ name }) => name === codeFor) ?? {});
   drawBots();
   drawPairs();
   drawTalkHeader();
@@ -363,6 +393,8 @@ const BOT_ERRORS = {
   name_taken: "이미 있는 영어 이름이에요.",
   label_taken: "이미 있는 보일 이름이에요.",
   unknown_bot: "이미 빠진 봇이에요.",
+  invalid_mail: "메일 주소를 하나만 정확히 적어 주세요.",
+  no_mail: "알림 메일 주소를 먼저 저장해 주세요.",
 };
 
 function explainBot(error) {
@@ -382,9 +414,10 @@ $("new-bot-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   $("new-bot-submit").disabled = true;
   try {
-    const made = await post("/bots", { label: $("bot-label").value, name: $("bot-name").value.trim() });
+    const made = await post("/bots", { label: $("bot-label").value, name: $("bot-name").value.trim(),
+      mail: $("bot-mail").value.trim(), code: $("bot-code").checked });
     $("new-bot").close();
-    showKey(made);
+    showGuide(made);
   } catch (error) {
     $("new-bot-error").textContent = explainBot(error) ?? "";
   } finally {
@@ -392,17 +425,23 @@ $("new-bot-form").addEventListener("submit", async (event) => {
   }
 });
 
-function showKey({ label, key, guide }) {
-  $("new-key-title").textContent = `${label}의 새 열쇠`;
+let codeFor = null; // 번호를 썼는지 지켜볼 봇
+
+// 열쇠가 있으면 열쇠와 안내를, 없으면 안내만 보인다.
+function showGuide({ name, label, key = "", guide }, hint = "안내를 봇에게 그대로 보내 주세요. 안에 든 번호는 15분 안에 한 번만 쓸 수 있고, 닫으면 다시 볼 수 없어요.") {
+  codeFor = key ? null : name;
+  $("new-key-title").textContent = key ? `${label}의 새 열쇠` : `${label}에게 보낼 안내`;
+  $("key-part").hidden = !key;
+  $("guide-hint").textContent = key ? "" : hint;
   $("key-value").value = key;
   $("guide-value").value = guide;
-  $("copy-result").textContent = "";
+  $("copy-result").textContent = $("code-state").textContent = "";
   $("new-key").showModal();
 }
 
 // 실수로 닫아 열쇠를 잃지 않게, 닫기 단추로만 닫는다.
 $("new-key").addEventListener("cancel", (event) => event.preventDefault());
-$("new-key").addEventListener("close", () => { $("key-value").value = $("guide-value").value = ""; });
+$("new-key").addEventListener("close", () => { codeFor = null; $("key-value").value = $("guide-value").value = ""; });
 
 async function copy(field, done) {
   try {
@@ -443,9 +482,34 @@ $("bots").addEventListener("click", ({ target }) => {
   $("one-bot-title").textContent = label;
   $("one-bot-facts").textContent = `영어 이름 ${name} · ${dayFormat.format(bot.createdAt)}에 추가`;
   showMenu();
+  mailTo = bot.mail?.to ?? null;
+  $("mail-value").value = mailTo ?? "";
+  $("mail-hint").textContent = view.mail.from ? `${view.mail.from}에서 보내요. 비우고 저장하면 보내지 않아요.` : "";
+  $("mail-test").disabled = !mailTo || !view.mail.from;
+  $("mail-result").textContent = "";
+  $("mail-form").onsubmit = (event) => {
+    event.preventDefault();
+    return withMail("주소를 저장하는 중이에요.", async () => {
+      const mail = $("mail-value").value.trim();
+      const { guide } = await post("/bots/mail", { name, mail });
+      mailTo = mail || null;
+      if (!guide) return mail ? "주소를 저장했어요." : "이제 메일을 보내지 않아요.";
+      $("one-bot").close();
+      showGuide({ label, guide }, "주소를 저장했어요. 메일로 깨어날 수 있게 이 안내를 봇에게 보내 주세요.");
+      return "";
+    });
+  };
+  $("mail-test").onclick = () => withMail("보내는 중이에요.", async () => {
+    const { problem } = await post("/bots/mail/test", { name });
+    return problem ? MAIL_PROBLEMS[problem] : "시험 메일을 보냈어요. 봇이 깨어나는지 봐 주세요.";
+  });
   $("renew").onclick = () => askFirst(
     `${label}의 지금 열쇠와 초인종 주소를 바로 못 쓰게 됩니다. 새 열쇠를 봇에게 다시 넣어 줄 때까지 ${label}은(는) 말을 주고받을 수 없어요.`,
-    "새 열쇠 만들기", async () => showKey(await post("/bots/key", { name })),
+    "새 열쇠 만들기", async () => showGuide(await post("/bots/key", { name })),
+  );
+  $("renew-code").onclick = () => askFirst(
+    `${label}에게 줄 번호를 만듭니다. 봇이 번호를 쓰는 순간 새 열쇠로 바뀌고, 그 전까지는 지금 열쇠가 그대로 통해요.`,
+    "번호 만들기", async () => showGuide(await post("/bots/key", { name, code: true })),
   );
   $("remove").onclick = () => askFirst(
     `${label}은(는) 바로 말을 주고받을 수 없게 됩니다. 지난 대화는 그대로 남아요.`,
@@ -453,6 +517,24 @@ $("bots").addEventListener("click", ({ target }) => {
   );
   $("one-bot").showModal();
 });
+
+let mailTo = null; // 관리 창에 열려 있는 봇의 저장된 알림 메일
+
+// 메일 칸에서 하는 일. 하는 동안 단추를 막고 결과를 아래에 적는다.
+async function withMail(text, act) {
+  $("one-bot-error").textContent = "";
+  $("mail-result").textContent = text;
+  $("mail-save").disabled = $("mail-test").disabled = true;
+  try {
+    $("mail-result").textContent = await act();
+  } catch (error) {
+    $("mail-result").textContent = "";
+    $("one-bot-error").textContent = explainBot(error) ?? "";
+  } finally {
+    $("mail-save").disabled = false;
+    $("mail-test").disabled = !mailTo || !view?.mail.from;
+  }
+}
 
 $("confirm-yes").addEventListener("click", async () => {
   $("confirm-yes").disabled = true;

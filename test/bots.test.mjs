@@ -195,7 +195,7 @@ test("옮길 열쇠가 잘못되면 값을 적지 않고 멈추고, 반만 옮�
 
 test("화면의 POST는 우리 Origin에서 온 것만 받는다", async (t) => {
   const { post, call, cookie, view, naru } = await startManaged(t);
-  const targets = ["/passkey/start", "/passkey", "/login/start", "/login", "/logout", "/bots", "/bots/key", "/bots/remove"];
+  const targets = ["/passkey/start", "/passkey", "/login/start", "/login", "/logout", "/bots", "/bots/key", "/bots/remove", "/bots/mail", "/bots/mail/test"];
   const origins = ["https://other.example", "https://transfer.mailbox.example", "https://mailbox.example.evil.example", "http://mailbox.example",
     "https://mailbox.example:444", "https://mailbox.example/", "HTTPS://MAILBOX.EXAMPLE", "null", "", [ORIGIN, ORIGIN], undefined];
   for (const target of targets) {
@@ -209,7 +209,7 @@ test("화면의 POST는 우리 Origin에서 온 것만 받는다", async (t) => 
   assert.equal((await view()).body.bots.length, 3);
   assert.equal((await naru.send("muse", "봇에게는 Origin이 필요 없다")).status, 201);
   assert.equal((await post("/bots", { name: "newbot", label: "새 봇" })).status, 201);
-  for (const target of ["/bots", "/bots/key", "/bots/remove"]) {
+  for (const target of ["/bots", "/bots/key", "/bots/remove", "/bots/mail", "/bots/mail/test"]) {
     assert.equal((await call("POST", target, { body: { name: "muse" } })).status, 401, "쿠키 없음");
   }
 });

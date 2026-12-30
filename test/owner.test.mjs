@@ -14,7 +14,7 @@ const DAY = 86_400_000;
 
 const SCREENS = [["GET", "/"], ["GET", "/app.js"], ["GET", "/app.css"], ["GET", "/view"], ["GET", "/view/older"],
   ["POST", "/passkey/start"], ["POST", "/passkey"], ["POST", "/login/start"], ["POST", "/login"], ["POST", "/logout"],
-  ["POST", "/bots"], ["POST", "/bots/key"], ["POST", "/bots/remove"]];
+  ["POST", "/bots"], ["POST", "/bots/key"], ["POST", "/bots/remove"], ["POST", "/bots/mail"], ["POST", "/bots/mail/test"]];
 
 test("바깥에서는 화면이 모두 404이고, 봇의 기능은 된다", async (t) => {
   const { call, cookie, keys, naru, muse } = await startWithOwner(t);
@@ -334,7 +334,7 @@ test("붙들고 있는 화면은 새 말, 읽음, 초인종에 바로 풀린다"
 test("봇 상태: 마지막으로 온 때와 초인종", async (t) => {
   const { muse, view, call, clock } = await startWithOwner(t);
   const status = async () => (await view()).body.bots.find(({ name }) => name === "muse");
-  assert.deepEqual({ ...(await status()), createdAt: 0 }, { name: "muse", label: "뮤즈", createdAt: 0, seenAt: null, bellAt: null, waiting: false, unread: 0 });
+  assert.deepEqual({ ...(await status()), createdAt: 0 }, { name: "muse", label: "뮤즈", createdAt: 0, seenAt: null, bellAt: null, waiting: false, unread: 0, mail: null, code: null });
   const bell = await muse.bell();
   assert.ok(Math.abs((await status()).seenAt - Date.now()) < 2000);
   assert.equal((await status()).bellAt, null);

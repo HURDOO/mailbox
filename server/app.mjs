@@ -1,7 +1,9 @@
 import { randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 import { isIP } from "node:net";
-import { Bots, guideFor } from "./bots.mjs";
+import { Bots, guideFor, mailChangeGuide } from "./bots.mjs";
+import { Gmail } from "./gmail.mjs";
+import { Mailer } from "./mailer.mjs";
 import { answerMcp, parseError } from "./mcp.mjs";
 import { CLEAR_COOKIE, Owner, PAGES } from "./owner.mjs";
 import { Store } from "./store.mjs";
@@ -13,7 +15,7 @@ const MAX_MCP_BODY = 64 * 1024;
 const MAX_TEXT = 8000;
 const MINUTE = 60_000;
 // 1분에 받는 수. 초인종은 있는 것끼리 따로 세어, 남이 틀린 주소를 두드려도 막히지 않는다.
-const LIMITS = { authFailure: 30, bellMiss: 60, bell: 60, passkeyStart: 30, passkeyFailure: 30 };
+const LIMITS = { authFailure: 30, bellMiss: 60, bell: 60, passkeyStart: 30, passkeyFailure: 30, codeFailure: 30 };
 const MAX_HELD = 4; // 봇 하나가 읽기와 초인종에 각각 동시에 붙들 수 있는 수
 const MAX_VIEWERS = 8; // 동시에 열어 둘 수 있는 owner 화면 수
 const BELL_GAP = 10_000; // 초인종을 다시 누르러 오는 사이. 이 동안은 계속 기다리는 것으로 본다.
@@ -26,12 +28,16 @@ class HttpError extends Error {
   }
 }
 
-export function createApp(config, { now = Date.now, log = console.log } = {}) {
+export function createApp(config, { now = Date.now, log = console.log, google, mailPauses } = {}) {
   const store = new Store(config, now);
   const windows = new Map();
   const bots = new Bots(store, config.legacyKeys, now);
   const owner = new Owner(config, store, now);
   if (owner.wiped) log(`${new Date(now()).toISOString()} passkeys reset`);
+  const gmail = config.gmail.setting ? new Gmail(config.gmail.setting, { now, ...google }) : null;
+  const mailer = new Mailer({
+    gmail, bots, store, now, changed, pauses: mailPauses, log: (line) => log(`${new Date(now()).toISOString()} ${line}`),
+  });
   const viewers = new Set();
   const boot = randomUUID();
   let changes = 0;
@@ -152,7 +158,11 @@ export function createApp(config, { now = Date.now, log = console.log } = {}) {
       bell: `${config.baseUrl}/bell/${bot.bellId}`,
     }),
 
-    read: ({ name }) => ({ messages: store.unread(name) }),
+    read(bot) {
+      const { messages, upTo, more } = store.unread(bot.name);
+      mailer.read(bot, upTo, more);
+      return { messages };
+    },
 
     send({ name }, input) {
       const message = checkMessage(input);
@@ -165,6 +175,8 @@ export function createApp(config, { now = Date.now, log = console.log } = {}) {
       if (result.duplicate) return { ...sent, duplicate: true };
       release(bots.get(message.to));
       changed();
+      // 답을 붙들지 않는다. 읽기를 기다리던 봇은 그 전에 읽어 가므로 메일을 받지 않는다.
+      setImmediate(() => mailer.check());
       return sent;
     },
 
@@ -244,6 +256,21 @@ export function createApp(config, { now = Date.now, log = console.log } = {}) {
       return [200, actions.ack(bot, input)];
     },
 
+    // 번호를 열쇠로 바꾼다. 열쇠만 글로 답해, 봇의 명령이 그대로 파일에 저장한다.
+    "POST /claim": async ({ req, res, context }) => {
+      const { code } = await readJson(req);
+      if (res.destroyed) return null;
+      const { error, bot, key, replaced } = bots.claim(code);
+      if (error) {
+        limit("codeFailure", LIMITS.codeFailure);
+        throw new HttpError(403, "invalid_code");
+      }
+      context.bot = bot.name;
+      release(replaced);
+      changed();
+      return [200, key, { "content-type": "text/plain; charset=utf-8" }];
+    },
+
     "GET /bell/***": async ({ res, bellId, query, context }) => {
       const bot = bots.byBell(bellId);
       if (!bot) {
@@ -272,14 +299,37 @@ export function createApp(config, { now = Date.now, log = console.log } = {}) {
     },
   };
 
-  // 새 열쇠는 이 답에만 한 번 나간다.
-  function answerKey(result, status) {
+  function checkResult(result) {
     if (result.error) throw new HttpError({ unknown_bot: 404, name_taken: 409, label_taken: 409 }[result.error] ?? 400, result.error);
-    if (result.replaced) release(result.replaced);
+    return result;
+  }
+
+  // 새 열쇠나 번호는 이 답에만 한 번 나간다. 번호는 안내 안에만 있다.
+  function answerKey(result, status, renewed) {
+    const { bot, key, code, replaced } = checkResult(result);
+    if (replaced) release(replaced);
     changed();
-    if (!result.key) return [status, { ok: true }];
-    const { name, label } = result.bot;
-    return [status, { name, label, key: result.key, guide: guideFor(result.bot, config.baseUrl, Boolean(result.replaced)) }];
+    if (!bot) return [status, { ok: true }];
+    const { name, label } = bot;
+    const guide = guideFor(bot, {
+      baseUrl: config.baseUrl, renewed, code, from: bot.mail.to && gmail?.from, peer: actions.me(bot).peers[0],
+    });
+    return [status, { name, label, ...(key && { key }), guide }];
+  }
+
+  function changeMail({ name, mail }) {
+    const { bot } = checkResult(bots.setMail(name, mail));
+    changed();
+    mailer.check();
+    return [200, { label: bot.label, ...(bot.mail.to && gmail && { guide: mailChangeGuide(bot, gmail.from) }) }];
+  }
+
+  async function testMail({ name }) {
+    const bot = bots.get(name);
+    if (!bot) throw new HttpError(404, "unknown_bot");
+    if (!bot.mail.to) throw new HttpError(400, "no_mail");
+    if (!gmail) throw new HttpError(409, "mail_off");
+    return [200, { problem: await mailer.test(bot) }];
   }
 
   async function manage(req, context, act) {
@@ -324,9 +374,11 @@ export function createApp(config, { now = Date.now, log = console.log } = {}) {
       return [200, { ok: true }, { "set-cookie": CLEAR_COOKIE }];
     },
 
-    "POST /bots": ({ req, context }) => manage(req, context, (input) => answerKey(bots.add(input), 201)),
-    "POST /bots/key": ({ req, context }) => manage(req, context, ({ name }) => answerKey(bots.renew(name), 200)),
+    "POST /bots": ({ req, context }) => manage(req, context, (input) => answerKey(bots.add(input), 201, false)),
+    "POST /bots/key": ({ req, context }) => manage(req, context, ({ name, code }) => answerKey(code ? bots.issueCode(name) : bots.renew(name), 200, true)),
     "POST /bots/remove": ({ req, context }) => manage(req, context, ({ name }) => answerKey(bots.remove(name), 200)),
+    "POST /bots/mail": ({ req, context }) => manage(req, context, changeMail),
+    "POST /bots/mail/test": ({ req, context }) => manage(req, context, testMail),
 
     // 화면에 보일 모든 것. rev가 그대로면 달라질 때까지 붙들고 있는다.
     "GET /view": async ({ req, res, query, context }) => {
@@ -338,12 +390,18 @@ export function createApp(config, { now = Date.now, log = console.log } = {}) {
         await hold(viewers, MAX_VIEWERS, seconds, res);
         if (res.destroyed) return null;
       }
+      const codes = store.codes();
       return [200, {
         rev: `${boot}.${changes}`,
         now: now(),
+        mail: { from: gmail?.from ?? null, problem: config.gmail.problem ?? null },
         bots: bots.list().map((bot) => {
-          const { name, label, createdAt, seenAt, bellAt } = bot;
-          return { name, label, createdAt, seenAt, bellAt, waiting: isWaiting(bot), unread: store.unreadCount(name) };
+          const { name, label, createdAt, seenAt, bellAt, mail } = bot;
+          return {
+            name, label, createdAt, seenAt, bellAt, waiting: isWaiting(bot), unread: store.unreadCount(name),
+            mail: mail.to && { to: mail.to, sentAt: mail.sentAt, problem: mailer.limited(mail) ? "limit" : mail.problem },
+            code: codes.get(name) ?? null,
+          };
         }),
         names: bots.names(), // 뺀 봇의 이름도 들어 있다
         pairs: store.pairs(),
@@ -406,10 +464,13 @@ export function createApp(config, { now = Date.now, log = console.log } = {}) {
   store.clean();
   const cleaner = setInterval(() => store.clean(), 60 * MINUTE);
   const saver = setInterval(saveVisits, SAVE_VISITS_EVERY);
+  const mailTimer = setInterval(() => mailer.check(), MINUTE);
+  mailer.check(); // 꺼져 있던 사이에 보낼 때가 된 것
 
   return {
     server,
     store,
+    mailer,
     listen: () => new Promise((resolve, reject) => {
       server.once("error", reject);
       server.listen(config.port, config.host, () => resolve(server.address().port));
@@ -419,10 +480,12 @@ export function createApp(config, { now = Date.now, log = console.log } = {}) {
       closing = true;
       clearInterval(cleaner);
       clearInterval(saver);
+      clearInterval(mailTimer);
       const closed = new Promise((resolve) => server.close(resolve));
       for (const bot of bots.list()) release(bot);
       changed();
       const force = setTimeout(() => server.closeAllConnections(), 5000);
+      await mailer.close();
       await closed;
       clearTimeout(force);
       saveVisits();

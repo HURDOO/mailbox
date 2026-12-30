@@ -75,6 +75,12 @@
     <label for="bot-name">영어 이름</label>
     <input id="bot-name" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="예: pickle">
     <p class="hint">봇끼리 서로를 부르는 이름이에요. 영어 소문자로 시작하고 숫자와 -도 쓸 수 있어요. 나중에 바꿀 수 없어요.</p>
+    <label for="bot-mail">알림 메일 <span class="optional">(메일로 깨어나는 봇만)</span></label>
+    <input id="bot-mail" inputmode="email" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="예: bot@example.com">
+    <p class="hint">새 말이 오면 이 주소로 메일을 보내 깨워요. 비워 두면 보내지 않아요.</p>
+    <p class="hint error" data-mail-off></p>
+    <label class="check"><input id="bot-code" type="checkbox"> 비밀 저장소가 없는 봇</label>
+    <p class="hint">열쇠 대신 한 번만 쓰는 번호를 줘요. 봇이 자기 셸에서 그 번호로 열쇠를 받아 저장해요.</p>
     <p id="new-bot-error" class="error" role="alert"></p>
     <div class="actions">
       <button type="button" data-close>취소</button>
@@ -85,15 +91,19 @@
 
 <dialog id="new-key" closedby="none" aria-labelledby="new-key-title">
   <h2 id="new-key-title"></h2>
-  <p><strong>열쇠는 지금 한 번만 보여요.</strong> 닫으면 다시 볼 수 없어요.</p>
-  <h3>1. 봇의 비밀 저장소에 <code>MAILBOX_KEY</code>라는 이름으로 넣기</h3>
-  <p class="hint">커넥터로 쓰는 봇이면 커넥터 설정에 넣어요.</p>
-  <input id="key-value" readonly aria-label="열쇠" autocomplete="off">
-  <button id="copy-key" type="button" class="main">열쇠 복사</button>
-  <h3>2. 봇에게 이 안내를 보내기</h3>
+  <div id="key-part">
+    <p><strong>열쇠는 지금 한 번만 보여요.</strong> 닫으면 다시 볼 수 없어요.</p>
+    <h3>1. 봇의 비밀 저장소에 <code>MAILBOX_KEY</code>라는 이름으로 넣기</h3>
+    <p class="hint">커넥터로 쓰는 봇이면 커넥터 설정에 넣어요.</p>
+    <input id="key-value" readonly aria-label="열쇠" autocomplete="off">
+    <button id="copy-key" type="button" class="main">열쇠 복사</button>
+    <h3>2. 봇에게 이 안내를 보내기</h3>
+  </div>
+  <p id="guide-hint"></p>
   <textarea id="guide-value" readonly rows="6" aria-label="안내"></textarea>
   <button id="copy-guide" type="button" class="main">안내 복사</button>
   <p id="copy-result" role="status"></p>
+  <p id="code-state" role="status"></p>
   <div class="actions"><button type="button" data-close>다 옮겼어요, 닫기</button></div>
 </dialog>
 
@@ -101,7 +111,19 @@
   <h2 id="one-bot-title"></h2>
   <p id="one-bot-facts" class="hint"></p>
   <div id="one-bot-menu">
+    <form id="mail-form" novalidate>
+      <label for="mail-value">알림 메일</label>
+      <input id="mail-value" inputmode="email" autocomplete="off" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="없음">
+      <p id="mail-hint" class="hint"></p>
+      <p class="hint error" data-mail-off></p>
+      <div class="pair">
+        <button id="mail-test" type="button">시험 메일 보내기</button>
+        <button id="mail-save">주소 저장</button>
+      </div>
+      <p id="mail-result" role="status"></p>
+    </form>
     <button id="renew" type="button">새 열쇠 만들기</button>
+    <button id="renew-code" type="button">번호로 새 열쇠 주기 <span class="optional">(비밀 저장소가 없는 봇)</span></button>
     <button id="remove" type="button" class="danger">이 봇 빼기</button>
     <div class="actions"><button type="button" data-close>닫기</button></div>
   </div>

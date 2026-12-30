@@ -40,7 +40,15 @@ export class Store {
         label TEXT NOT NULL,
         key_hash BLOB UNIQUE,
         bell_id TEXT UNIQUE,
-        created_at INTEGER NOT NULL
+        created_at INTEGER NOT NULL,
+        mail_to TEXT,
+        mail_state TEXT
+      ) STRICT;
+      CREATE TABLE IF NOT EXISTS codes (
+        bot TEXT PRIMARY KEY,
+        hash BLOB NOT NULL,
+        expires_at INTEGER NOT NULL,
+        used_at INTEGER
       ) STRICT;
       CREATE TABLE IF NOT EXISTS owner (
         only INTEGER PRIMARY KEY CHECK (only = 1),
@@ -55,12 +63,19 @@ export class Store {
         created_at INTEGER NOT NULL
       ) STRICT;
     `);
+    // 메일 기능 전에 만든 표에는 열을 더한다. 이전 이미지는 이 열을 모르고, 그대로 남겨 둔다.
+    const columns = this.db.prepare("PRAGMA table_info(bots)").all().map(({ name }) => name);
+    for (const column of ["mail_to", "mail_state"]) {
+      if (!columns.includes(column)) this.db.exec(`ALTER TABLE bots ADD COLUMN ${column} TEXT`);
+    }
     const oneWay = `SELECT * FROM (SELECT * FROM messages
       WHERE sender = ? AND recipient = ? AND seq > ? AND seq < ? ORDER BY seq DESC LIMIT ?)`;
     const sql = (text) => this.db.prepare(text);
     this.sql = {
       ping: sql("SELECT 1"),
-      unread: sql("SELECT * FROM messages WHERE recipient = ? AND read_at IS NULL ORDER BY seq LIMIT 20"),
+      unread: sql("SELECT * FROM messages WHERE recipient = ? AND read_at IS NULL ORDER BY seq LIMIT 21"),
+      hasUnread: sql("SELECT 1 FROM messages WHERE recipient = ? AND read_at IS NULL AND seq > ? LIMIT 1"),
+      lastSeq: sql("SELECT max(seq) AS seq FROM messages"),
       count: sql("SELECT count(*) AS n FROM messages WHERE recipient = ? AND read_at IS NULL"),
       byClientId: sql("SELECT * FROM messages WHERE sender = ? AND client_id = ?"),
       between: sql(`SELECT 1 FROM messages WHERE id = ?
@@ -74,11 +89,17 @@ export class Store {
       visits: sql("SELECT * FROM visits"),
       saveVisit: sql("INSERT OR REPLACE INTO visits (bot, seen_at, bell_at) VALUES (?, ?, ?)"),
       forgetVisit: sql("DELETE FROM visits WHERE bot = ?"),
-      bots: sql("SELECT name, label, key_hash AS keyHash, bell_id AS bellId, created_at AS createdAt FROM bots ORDER BY created_at, rowid"),
+      bots: sql(`SELECT name, label, key_hash AS keyHash, bell_id AS bellId, created_at AS createdAt,
+        mail_to AS mailTo, mail_state AS mailState FROM bots ORDER BY created_at, rowid`),
       saveBot: sql(`INSERT INTO bots (name, label, key_hash, bell_id, created_at) VALUES (?, ?, ?, ?, ?)
         ON CONFLICT (name) DO UPDATE SET label = excluded.label, key_hash = excluded.key_hash,
           bell_id = excluded.bell_id, created_at = excluded.created_at`),
-      retireBot: sql("UPDATE bots SET key_hash = NULL, bell_id = NULL WHERE name = ?"),
+      retireBot: sql("UPDATE bots SET key_hash = NULL, bell_id = NULL, mail_to = NULL WHERE name = ?"),
+      saveMail: sql("UPDATE bots SET mail_to = ?, mail_state = ? WHERE name = ?"),
+      codes: sql("SELECT bot, expires_at AS expiresAt, used_at AS usedAt FROM codes"),
+      saveCode: sql("INSERT OR REPLACE INTO codes (bot, hash, expires_at) VALUES (?, ?, ?)"),
+      useCode: sql("UPDATE codes SET used_at = ? WHERE hash = ? AND used_at IS NULL AND expires_at > ? RETURNING bot"),
+      dropCode: sql("DELETE FROM codes WHERE bot = ?"),
       owner: sql("SELECT * FROM owner"),
       keepReset: sql("UPDATE owner SET reset = ?"),
       newOwner: sql("INSERT OR REPLACE INTO owner (only, reset, user_id, cookie_secret) VALUES (1, ?, ?, ?)"),
@@ -122,14 +143,30 @@ export class Store {
     return row ? row.created_at + window : 0;
   }
 
+  // 오래된 것부터 20개. more면 뒤에 더 있고, upTo는 돌려준 마지막 말의 seq다.
   unread(bot) {
-    return this.sql.unread.all(bot).map((row) => ({
-      id: row.id,
-      from: row.sender,
-      text: row.text,
-      replyTo: row.reply_to,
-      createdAt: new Date(row.created_at).toISOString(),
-    }));
+    const rows = this.sql.unread.all(bot);
+    const more = rows.length > 20;
+    if (more) rows.pop();
+    return {
+      more,
+      upTo: rows.at(-1)?.seq ?? 0,
+      messages: rows.map((row) => ({
+        id: row.id,
+        from: row.sender,
+        text: row.text,
+        replyTo: row.reply_to,
+        createdAt: new Date(row.created_at).toISOString(),
+      })),
+    };
+  }
+
+  hasUnread(bot, after) {
+    return Boolean(this.sql.hasUnread.get(bot, after));
+  }
+
+  lastSeq() {
+    return this.sql.lastSeq.get().seq ?? 0;
   }
 
   unreadCount(bot) {
@@ -155,7 +192,30 @@ export class Store {
   }
 
   bots() {
-    return this.sql.bots.all();
+    return this.sql.bots.all().map(({ mailTo, mailState, ...row }) => ({ ...row, mail: { ...JSON.parse(mailState ?? "{}"), to: mailTo } }));
+  }
+
+  saveMail(name, { to, ...state }) {
+    this.sql.saveMail.run(to, JSON.stringify(state), name);
+  }
+
+  codes() {
+    return new Map(this.sql.codes.all().map(({ bot, ...code }) => [bot, code]));
+  }
+
+  // 봇마다 마지막 번호 하나만 남는다. 해시만 저장한다.
+  saveCode(bot, hash, expiresAt) {
+    this.sql.saveCode.run(bot, hash, expiresAt);
+  }
+
+  // 쓸 수 있는 번호면 쓴 것으로 적고 봇의 이름을 돌려준다.
+  useCode(hash) {
+    const now = this.now();
+    return this.sql.useCode.get(now, hash, now)?.bot;
+  }
+
+  dropCode(bot) {
+    this.sql.dropCode.run(bot);
   }
 
   // 여럿이면 모두 들어가거나 하나도 안 들어간다.

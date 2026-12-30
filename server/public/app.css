@@ -117,6 +117,17 @@ dialog .main { background: var(--post-fill); border-color: transparent; color: #
 .error { font-size: .9375rem; margin-top: 8px; }
 .error:empty, #copy-result:empty { display: none; }
 #copy-result { margin-top: 10px; font-weight: 600; }
+.optional { color: var(--quiet); font-weight: 400; font-size: .875rem; }
+.check { display: flex !important; align-items: center; gap: 10px; min-height: 44px; }
+.check input { width: 20px; height: 20px; margin: 0; accent-color: var(--post-fill); }
+.pair { display: flex; gap: 8px; margin-top: 8px; }
+.pair button { flex: 1; }
+#mail-form { padding-bottom: 14px; margin-bottom: 6px; border-bottom: 1px solid var(--line); }
+#mail-result, #code-state { margin-top: 10px; font-weight: 600; }
+#mail-result:empty, #code-state:empty, #guide-hint:empty { display: none; }
+#guide-hint { margin-bottom: 8px; }
+.bot .problem { color: var(--post); font-size: .875rem; margin-top: 6px; }
+.bot .note { color: var(--quiet); font-size: .875rem; margin-top: 6px; }
 .actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 18px; }
 
 @media (min-width: 800px) {

@@ -23,7 +23,7 @@
     "OWNER_PASSKEY_RESET": "1"
   },
   "requiredSecrets": [],
-  "optionalSecrets": ["KEY_NARU", "KEY_MUSE"],
+  "optionalSecrets": ["KEY_NARU", "KEY_MUSE", "GMAIL_SEND"],
   "platform": "linux/arm64",
   "dockerfile": "Dockerfile",
   "context": ".",

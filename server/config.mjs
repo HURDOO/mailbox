@@ -1,4 +1,5 @@
 import { BlockList, isIP } from "node:net";
+import { readSetting } from "./gmail.mjs";
 
 function positiveInteger(env, name, fallback) {
   const value = env[name] || String(fallback);
@@ -25,6 +26,7 @@ export function loadConfig(env) {
     // 봇 목록이 비어 있는 첫 시작에만 DB로 옮긴다(bots.mjs).
     legacyKeys: Object.entries(env).filter(([name, value]) => /^KEY_[A-Z]/.test(name) && value),
     ownerNetworks: networks(env, "OWNER_NETWORKS"),
+    gmail: readSetting(env.GMAIL_SEND), // 없거나 틀려도 멈추지 않는다. 메일만 보내지 못한다.
     passkeyReset: positiveInteger(env, "OWNER_PASSKEY_RESET", 1),
     host: env.HOST || "127.0.0.1",
     port,

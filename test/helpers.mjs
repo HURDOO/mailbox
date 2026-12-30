@@ -9,7 +9,7 @@ import { loadConfig } from "../server/config.mjs";
 export const testKey = () => `test-${randomBytes(24).toString("hex")}`;
 export const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-export async function start(t, { env = {}, dataDir } = {}) {
+export async function start(t, { env = {}, dataDir, options } = {}) {
   const keys = { naru: testKey(), muse: testKey(), pickle: testKey() };
   const dir = dataDir ?? mkdtempSync(path.join(tmpdir(), "mailbox-test-"));
   const config = loadConfig({
@@ -17,7 +17,7 @@ export async function start(t, { env = {}, dataDir } = {}) {
   });
   const clock = { offset: 0 };
   const logs = [];
-  const app = createApp({ ...config, port: 0 }, { now: () => Date.now() + clock.offset, log: (line) => logs.push(line) });
+  const app = createApp({ ...config, port: 0 }, { now: () => Date.now() + clock.offset, log: (line) => logs.push(line), ...options });
   const port = await app.listen();
   t.after(async () => {
     await app.close();
