@@ -63,7 +63,7 @@ test("새 말이 오면 정해진 글 한 통이 가고, 봇의 이름과 글은
   for (const secret of [TO, FROM, SETTING.client_secret, SETTING.refresh_token, "test-access"]) assert.ok(!log.includes(secret));
 });
 
-test("읽으러 올 때까지 한 통, 1시간 뒤 한 번 더, 읽은 뒤 새 말이면 다시 한 통", async (t) => {
+test("한 통, 1시간 뒤 한 번 더, 읽은 뒤 새 말이면 다시 한 통", async (t) => {
   const { google, naru, muse, later } = await startMail(t);
   for (const text of ["하나", "둘", "셋"]) await naru.send("muse", text);
   await until(() => google.mails.length === 1);
@@ -73,10 +73,9 @@ test("읽으러 올 때까지 한 통, 1시간 뒤 한 번 더, 읽은 뒤 새 �
   assert.equal(google.mails.length, 1);
   later(61_000);
   await until(() => google.mails.length === 2);
-  await naru.send("muse", "넷");
-  later(30 * HOUR);
+  later(20 * HOUR);
   await quiet();
-  assert.equal(google.mails.length, 2, "두 번 보낸 뒤로는 읽으러 올 때까지 조용하다");
+  assert.equal(google.mails.length, 2, "두 번 보낸 뒤로는 새 말이 없으면 조용하다");
   // 읽음 처리를 하지 않아도 읽어 간 말로는 다시 보내지 않는다.
   const { messages } = (await muse.read()).body;
   later(2 * HOUR);
@@ -88,6 +87,84 @@ test("읽으러 올 때까지 한 통, 1시간 뒤 한 번 더, 읽은 뒤 새 �
   assert.equal((await naru.send("pickle", "주소가 없는 봇")).status, 201);
   await quiet();
   assert.equal(google.mails.length, 3);
+});
+
+test("두 통을 놓쳐도 새 말이 오면 1시간에 한 통씩 다시 보내고, 읽으러 오면 처음으로 돌아간다", async (t) => {
+  const { google, naru, muse, later } = await startMail(t);
+  const mails = async (count, why) => {
+    await until(() => google.mails.length >= count);
+    await quiet();
+    assert.equal(google.mails.length, count, why);
+  };
+  await naru.send("muse", "하나");
+  await mails(1);
+  later(HOUR);
+  await mails(2);
+  later(HOUR / 2);
+  await naru.send("muse", "둘");
+  await mails(2, "마지막 메일에서 1시간이 지나지 않았다");
+  later(HOUR / 2);
+  await mails(3);
+  later(5 * HOUR);
+  await mails(3, "새 말이 없다");
+  await naru.send("muse", "셋");
+  await mails(4, "1시간이 이미 지났으면 바로 보낸다");
+  await naru.send("muse", "넷");
+  await mails(4);
+  // 보내지 못했으면 그 새 말을 보낸 것으로 치지 않고 1시간 뒤에 다시 한다.
+  google.send = () => [400];
+  later(HOUR);
+  await until(() => google.sends === 5);
+  await quiet();
+  google.send = null;
+  later(HOUR);
+  await mails(5);
+
+  await muse.read();
+  await naru.send("muse", "다섯");
+  await mails(6, "읽은 뒤에는 바로");
+  later(HOUR);
+  await mails(7, "새 말이 없어도 1시간 뒤 한 번 더");
+  later(5 * HOUR);
+  await mails(7);
+});
+
+test("다시 떠도 두 통 뒤의 규칙이 이어지고, mailed가 없는 옛 상태도 읽는다", async (t) => {
+  const dataDir = tempDir(t);
+  const google = await startGoogle(t);
+  const keys = { KEY_NARU: "test-naru-".padEnd(43, "0"), KEY_MUSE: "test-muse-".padEnd(43, "0"), KEY_PICKLE: "" };
+  const first = await startMail(t, { google, dataDir, env: keys });
+  const send = (server, text) => server.call("POST", "/api/messages", { key: keys.KEY_NARU, body: { to: "muse", text } });
+  await send(first, "하나");
+  await until(() => google.mails.length === 1);
+  first.later(HOUR);
+  await until(() => google.mails.length === 2);
+  await quiet();
+  await first.app.close();
+  const again = async (hours, sent) => {
+    const server = await start(t, {
+      dataDir, env: { ...keys, GMAIL_SEND, APP_BASE_URL: ORIGIN },
+      options: { google: { google: google.urls }, mailPauses: [], now: () => Date.now() + hours * HOUR },
+    });
+    await until(() => google.mails.length >= sent);
+    await quiet();
+    assert.equal(google.mails.length, sent, `${hours}시간`);
+    return server;
+  };
+  const second = await again(1.5, 2);
+  await send(second, "둘");
+  await quiet();
+  assert.equal(google.mails.length, 2);
+  await second.app.close();
+  const third = await again(2.1, 3);
+  // 앞선 판이 적던 모양: 두 통 뒤에는 next가 null이고 mailed가 없다.
+  const { mail } = third.app.store.bots().find(({ name }) => name === "muse");
+  delete mail.mailed;
+  third.app.store.saveMail("muse", { ...mail, count: 2, next: null });
+  await third.app.close();
+  // 그 뒤에 새 말이 왔는지 알 수 없으므로 한 통만 보내고, 이어서 새 규칙을 따른다.
+  await (await again(5, 4)).app.close();
+  await again(9, 4);
 });
 
 test("읽기를 기다리던 봇에게는 보내지 않고, 다 못 읽은 봇에게는 1시간 뒤에 보낸다", async (t) => {

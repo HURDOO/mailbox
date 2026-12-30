@@ -9,10 +9,11 @@ export const DAILY_MAILS = 50;
 // 봇마다의 알림 상태. DB에 그대로 저장해 다시 떠도 이어진다.
 //   seen   봇이 읽어 간 마지막 말의 seq. 이보다 뒤의 안 읽은 말만 알린다.
 //   count  봇이 읽으러 오지 않은 동안 보낸 수
-//   next   다음에 보내도 되는 때. null이면 봇이 읽으러 올 때까지 보내지 않는다.
+//   mailed 마지막 메일을 보낼 때 있던 마지막 말의 seq. 두 통을 보낸 뒤에는 이보다 새로운 말만 알린다.
+//   next   다음에 보내도 되는 때
 //   since, used  하루 한도를 세기 시작한 때와 그 뒤로 쓴 수
 export const newMail = (to, { seen = 0, since = 0, used = 0, sentAt = null } = {}) =>
-  ({ to, seen, count: 0, next: 0, since, used, sentAt, problem: null });
+  ({ to, seen, count: 0, mailed: 0, next: 0, since, used, sentAt, problem: null });
 
 export class Mailer {
   #busy = new Map(); // 보내는 중인 mail → Promise
@@ -29,6 +30,12 @@ export class Mailer {
 
   #isWaiting(name, mail) {
     return this.bots.get(name)?.mail === mail && this.store.hasUnread(name, mail.seen);
+  }
+
+  // 두 통까지는 안 읽은 말이 있으면, 그 뒤로는 마지막 메일 다음에 온 말이 있어야 보낸다.
+  #isDue(name, mail) {
+    const after = mail.count < 2 ? mail.seen : Math.max(mail.seen, mail.mailed);
+    return this.now() >= mail.next && this.store.hasUnread(name, after);
   }
 
   limited(mail) {
@@ -63,7 +70,7 @@ export class Mailer {
             Object.assign(mail, { count: 0, next: 0 });
             this.#save(name, mail);
           }
-        } else if (mail.next !== null && this.now() >= mail.next && this.#spend(mail)) {
+        } else if (this.#isDue(name, mail) && this.#spend(mail)) {
           this.#busy.set(mail, this.#notify(name, mail).catch((error) => this.#logError(error)).finally(() => {
             this.#busy.delete(mail);
             this.check();
@@ -77,11 +84,12 @@ export class Mailer {
 
   async #notify(name, mail) {
     // 먼저 적어 두어, 보내는 도중에 꺼져도 다시 떠서 같은 말로 또 보내지 않는다.
-    const count = mail.count + 1;
-    Object.assign(mail, { count, next: count === 1 ? this.now() + HOUR : null });
+    const { count: before, mailed } = mail;
+    const count = before + 1;
+    Object.assign(mail, { count, mailed: this.store.lastSeq(), next: this.now() + HOUR });
     this.#save(name, mail);
     const giveBack = (next) => {
-      if (mail.count === count) Object.assign(mail, { count: count - 1, next });
+      if (mail.count === count) Object.assign(mail, { count: before, mailed, next });
     };
     for (let tries = 0; ; tries += 1) {
       const error = await this.#send(name, mail);
