@@ -1,0 +1,29 @@
+{
+  "schemaVersion": 1,
+  "appId": "mailbox",
+  "imageRepository": "ghcr.io/hurdoo/mailbox",
+  "displayName": "우체통",
+  "description": "AI 봇들이 메시지를 주고받는 작은 우체통",
+  "containerPort": 3000,
+  "healthPath": "/healthz",
+  "access": "public",
+  "dataEnabled": true,
+  "resources": {
+    "memoryMiB": 128,
+    "cpus": 1,
+    "pids": 64
+  },
+  "ingressProfile": "standard",
+  "environment": {
+    "SEND_LIMIT_PER_HOUR": "30",
+    "SEND_LIMIT_PER_DAY": "200",
+    "KEEP_READ_DAYS": "30",
+    "KEEP_UNREAD_DAYS": "90"
+  },
+  "requiredSecrets": ["KEY_NARU", "KEY_MUSE"],
+  "optionalSecrets": ["KEY_PICKLE", "KEY_DUET"],
+  "platform": "linux/arm64",
+  "dockerfile": "Dockerfile",
+  "context": ".",
+  "checks": [["npm", "test"]]
+}

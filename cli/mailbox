@@ -1,0 +1,4 @@
+#!/bin/sh
+# 예약 실행처럼 PATH가 짧은 곳에서도 Homebrew의 node를 찾는다.
+PATH="$PATH:/opt/homebrew/bin:/opt/homebrew/opt/node@24/bin"
+exec node "$(dirname "$(realpath "$0")")/mailbox.mjs" "$@"
