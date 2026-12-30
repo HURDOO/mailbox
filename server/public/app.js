@@ -1,0 +1,368 @@
+// 글은 믿을 수 없는 자료다. 언제나 textContent로만 넣는다.
+const $ = (id) => document.getElementById(id);
+const NAMES = { naru: "Naru", muse: "뮤즈", pickle: "피클", duet: "Duet", dots: "Dots" };
+const nameOf = (bot) => NAMES[bot] ?? bot;
+const MINUTE = 60_000;
+
+let view = null; // 마지막으로 받은 봇 상태와 대화 목록
+let clockGap = 0; // 서버 시계 - 이 기기의 시계
+let pair = null; // 보고 있는 대화. 예: "muse,naru"
+let shown = new Map(); // seq → { message, item, day, mark }
+let unread = []; // 이 대화에서 아직 읽지 않은 말의 seq
+let polling = null; // 지금 도는 기다리기를 멈추는 AbortController
+
+function make(tag, className, text) {
+  const element = document.createElement(tag);
+  if (className) element.className = className;
+  if (text !== undefined) element.textContent = text;
+  return element;
+}
+
+// 달라진 것이 없으면 그대로 두어, 키보드로 고른 자리를 잃지 않게 한다.
+function replace(list, items) {
+  if (items.length === list.children.length && items.every((item, i) => item.isEqualNode(list.children[i]))) return;
+  list.replaceChildren(...items);
+}
+
+const timeFormat = new Intl.DateTimeFormat("ko-KR", { hour: "numeric", minute: "2-digit" });
+const dayFormat = new Intl.DateTimeFormat("ko-KR", { year: "numeric", month: "long", day: "numeric", weekday: "long" });
+const shortDayFormat = new Intl.DateTimeFormat("ko-KR", { month: "long", day: "numeric" });
+
+function ago(at) {
+  const minutes = Math.floor((Date.now() + clockGap - at) / MINUTE);
+  if (minutes < 1) return "방금";
+  if (minutes < 60) return `${minutes}분 전`;
+  if (minutes < 24 * 60) return `${Math.floor(minutes / 60)}시간 전`;
+  return `${Math.floor(minutes / 60 / 24)}일 전`;
+}
+
+function when(at) {
+  const date = new Date(at);
+  return date.toDateString() === new Date().toDateString() ? timeFormat.format(date) : shortDayFormat.format(date);
+}
+
+function stateOf(bot) {
+  if (bot.waiting) return ["awake", "새 말을 기다리는 중"];
+  if (!bot.seenAt) return ["away", "아직 온 기록이 없음"];
+  if (Date.now() + clockGap - bot.seenAt < 10 * MINUTE) return ["recent", "조금 전에 다녀감"];
+  return ["away", "자리 비움"];
+}
+
+function drawBots() {
+  replace($("bots"), view.bots.map((bot) => {
+    const [state, label] = stateOf(bot);
+    const item = make("li", `bot ${state}`);
+    const top = make("div", "row");
+    top.append(make("span", "dot"), make("strong", "", nameOf(bot.name)), make("span", "state", label));
+    const facts = make("dl");
+    const fact = (term, value, className) => {
+      const group = make("div", className);
+      group.append(make("dt", "", term), make("dd", "", value));
+      facts.append(group);
+    };
+    fact("마지막으로 온 때", bot.seenAt ? ago(bot.seenAt) : "–");
+    fact("초인종", bot.waiting ? "기다리는 중" : bot.bellAt ? `${ago(bot.bellAt)}까지 기다림` : "기다린 기록 없음");
+    fact("안 읽은 말", `${bot.unread}개`, bot.unread ? "unread" : "");
+    item.append(top, facts);
+    return item;
+  }));
+}
+
+function drawPairs() {
+  $("no-pairs").hidden = view.pairs.length > 0;
+  replace($("pairs"), view.pairs.map(({ bots, last }) => {
+    const item = make("li");
+    const link = make("a");
+    link.href = `#${bots.join()}`;
+    if (bots.join() === pair) link.setAttribute("aria-current", "true");
+    const top = make("div", "row");
+    top.append(make("strong", "", bots.map(nameOf).join(" · ")), make("time", "", when(last.at)));
+    link.append(top, make("p", "preview", `${nameOf(last.from)}: ${last.text}`));
+    item.append(link);
+    return item;
+  }));
+}
+
+function drawTalkHeader() {
+  document.body.classList.toggle("talking", Boolean(pair));
+  $("no-talk").hidden = Boolean(pair);
+  $("talk-header").hidden = $("scroll").hidden = !pair;
+  if (!pair) return;
+  const bots = pair.split(",");
+  $("talk-title").textContent = bots.map(nameOf).join(" · ");
+  $("talk-status").replaceChildren(...bots.flatMap((name) => {
+    const bot = view?.bots.find((each) => each.name === name);
+    if (!bot) return [];
+    const [state, label] = stateOf(bot);
+    const status = make("span", state);
+    status.append(make("span", "dot"), `${nameOf(name)} ${label}`);
+    return [status];
+  }));
+}
+
+function makeMessage(message) {
+  const item = make("li", message.from === pair.split(",")[1] ? "right" : "left");
+  const day = make("p", "day");
+  const bubble = make("div", "bubble");
+  if (message.reply) {
+    const quote = make("blockquote");
+    const { from, text } = message.reply;
+    if (from) quote.append(make("strong", "", `${nameOf(from)}에게 답장`), make("p", "", [...text].length < 100 ? text : `${text}…`));
+    else quote.append(make("p", "", "지워진 말에 답장"));
+    bubble.append(quote);
+  }
+  const text = make("p", "text", message.text);
+  text.dir = "auto";
+  bubble.append(text);
+  const foot = make("p", "foot");
+  const time = make("time", "", timeFormat.format(message.at));
+  time.dateTime = new Date(message.at).toISOString();
+  const mark = make("span");
+  foot.append(time, mark);
+  item.append(day, make("p", "from", nameOf(message.from)), bubble, foot);
+  return { message, item, day, mark };
+}
+
+function addMessages(messages, where) {
+  const fresh = messages.filter(({ seq }) => !shown.has(seq)).map(makeMessage);
+  $("messages")[where](...fresh.map(({ item }) => item));
+  for (const entry of fresh) shown.set(entry.message.seq, entry);
+  shown = new Map([...shown].sort(([a], [b]) => a - b));
+  let previous = "";
+  for (const { message, day } of shown.values()) {
+    const label = dayFormat.format(message.at);
+    day.textContent = label === previous ? "" : label;
+    previous = label;
+  }
+  return fresh.length;
+}
+
+function markRead() {
+  const waiting = new Set(unread);
+  for (const [seq, { mark }] of shown) {
+    const read = !waiting.has(seq);
+    mark.textContent = read ? "읽음" : "안 읽음";
+    mark.className = read ? "" : "unread";
+  }
+}
+
+function clearTalk() {
+  shown = new Map();
+  $("messages").replaceChildren();
+  $("older").hidden = $("jump").hidden = $("talk-empty").hidden = true;
+}
+
+const nearBottom = () => $("scroll").scrollHeight - $("scroll").scrollTop - $("scroll").clientHeight < 80;
+const toBottom = () => { $("scroll").scrollTop = $("scroll").scrollHeight; };
+
+function drawTalk({ messages, more, unread: latest }) {
+  const follow = !shown.size || nearBottom();
+  // 자리를 비운 사이 한 쪽보다 많이 왔으면 가운데가 비므로 최근 것부터 다시 보인다.
+  if (more && shown.size) clearTalk();
+  if (!shown.size) $("older").hidden = !more;
+  const added = addMessages(messages, "append");
+  unread = latest;
+  markRead();
+  $("talk-empty").hidden = shown.size > 0;
+  if (added && follow) toBottom();
+  else if (added) $("jump").hidden = false;
+}
+
+function draw() {
+  if (!view) return;
+  drawBots();
+  drawPairs();
+  drawTalkHeader();
+}
+
+class SignedOut extends Error {
+  constructor(registered) {
+    super();
+    this.registered = registered;
+  }
+}
+
+async function call(path, options) {
+  const response = await fetch(path, options);
+  if (response.status === 401) throw new SignedOut((await response.json()).registered !== false);
+  if (!response.ok) throw Object.assign(new Error(), { status: response.status });
+  return response.json();
+}
+
+function showLogin(registered = true) {
+  polling?.abort();
+  polling = view = null;
+  clearTalk();
+  for (const id of ["bots", "pairs", "talk-title", "talk-status"]) $(id).replaceChildren();
+  $("offline").hidden = $("app").hidden = $("notice").hidden = true;
+  $("first").hidden = registered;
+  $("again").hidden = !registered;
+  $("login").hidden = false;
+}
+
+async function poll() {
+  polling?.abort();
+  const { signal } = (polling = new AbortController());
+  const target = pair;
+  let rev = null; // 처음에는 기다리지 않고 바로 받는다
+  let pause = 1000;
+  while (!signal.aborted) {
+    const query = new URLSearchParams();
+    if (rev) query.set("wait", "25"), query.set("rev", rev);
+    if (target) query.set("pair", target), query.set("after", [...shown.keys()].at(-1) ?? 0);
+    try {
+      const result = await call(`/view?${query}`, { signal: AbortSignal.any([signal, AbortSignal.timeout(40_000)]) });
+      if (signal.aborted) return;
+      view = result;
+      rev = result.rev;
+      clockGap = result.now - Date.now();
+      pause = 1000;
+      $("offline").hidden = $("login").hidden = true;
+      $("app").hidden = false;
+      // 넓은 화면에서는 가장 최근 대화를 바로 연다.
+      if (!target && view.pairs.length && matchMedia("(min-width: 800px)").matches) {
+        location.replace(`#${view.pairs[0].bots.join()}`);
+      }
+      draw();
+      if (target) drawTalk(result);
+    } catch (error) {
+      if (signal.aborted) return;
+      if (error instanceof SignedOut) return showLogin(error.registered);
+      $("offline").hidden = false;
+      await new Promise((resolve) => setTimeout(resolve, pause));
+      pause = Math.min(pause * 2, 30_000);
+    }
+  }
+}
+
+function openFromAddress() {
+  const next = /^#([a-z]{1,20},[a-z]{1,20})$/.exec(location.hash)?.[1] ?? null;
+  if (next !== pair) {
+    pair = next;
+    clearTalk();
+  }
+  draw();
+  poll();
+}
+
+$("older").addEventListener("click", async () => {
+  const target = pair;
+  const box = $("scroll");
+  $("older").disabled = true;
+  try {
+    const { messages, more } = await call(`/view/older?${new URLSearchParams({ pair: target, before: [...shown.keys()][0] })}`);
+    if (target !== pair) return;
+    const fromBottom = box.scrollHeight - box.scrollTop;
+    addMessages(messages, "prepend");
+    markRead();
+    $("older").hidden = !more;
+    box.scrollTop = box.scrollHeight - fromBottom;
+  } catch (error) {
+    if (error instanceof SignedOut) showLogin();
+    else $("offline").hidden = false;
+  } finally {
+    $("older").disabled = false;
+  }
+});
+
+$("scroll").addEventListener("scroll", () => { if (nearBottom()) $("jump").hidden = true; });
+$("jump").addEventListener("click", toBottom);
+
+const encode = (buffer) => btoa(String.fromCharCode(...new Uint8Array(buffer)))
+  .replaceAll("+", "-").replaceAll("/", "_").replaceAll("=", "");
+const decode = (text) => Uint8Array.from(atob(text.replaceAll("-", "+").replaceAll("_", "/")), (char) => char.charCodeAt(0));
+const post = (path, body) => call(path, { method: "POST", body: body && JSON.stringify(body) });
+
+async function createPasskey() {
+  const start = await post("/passkey/start");
+  const { id, response } = await navigator.credentials.create({
+    publicKey: {
+      challenge: decode(start.challenge),
+      rp: { id: start.rpId, name: "우체통" },
+      user: { id: decode(start.userId), name: "owner", displayName: "우체통 owner" },
+      pubKeyCredParams: start.algorithms.map((alg) => ({ type: "public-key", alg })),
+      excludeCredentials: start.existing.map((existing) => ({ type: "public-key", id: decode(existing) })),
+      authenticatorSelection: { residentKey: "required", requireResidentKey: true, userVerification: "required" },
+      attestation: "none",
+      timeout: 170_000,
+    },
+  });
+  await post("/passkey", {
+    id,
+    clientData: encode(response.clientDataJSON),
+    authData: encode(response.getAuthenticatorData()),
+    publicKey: encode(response.getPublicKey()),
+  });
+}
+
+async function usePasskey() {
+  const start = await post("/login/start");
+  const { id, response } = await navigator.credentials.get({
+    publicKey: { challenge: decode(start.challenge), rpId: start.rpId, userVerification: "required", timeout: 170_000 },
+  });
+  await post("/login", {
+    id,
+    clientData: encode(response.clientDataJSON),
+    authData: encode(response.authenticatorData),
+    signature: encode(response.signature),
+    userHandle: response.userHandle && encode(response.userHandle),
+  });
+}
+
+function explain(error) {
+  if (error instanceof SignedOut) return "이 패스키로는 할 수 없어요. 다시 하거나 다른 패스키를 골라 주세요.";
+  if (error.name === "NotAllowedError") return "취소했거나 시간이 지났어요. 다시 눌러 주세요.";
+  if (error.name === "InvalidStateError") return "이 기기에는 이미 우체통 패스키가 있어요.";
+  if (error.status === 429) return "너무 여러 번 했어요. 1분 뒤에 다시 해 주세요.";
+  if (error.status === 403) return "이미 만든 패스키가 있어요. 그 패스키로 들어가 주세요.";
+  if (error.status || error.name === "TypeError") return "우체통에 닿지 않아요. 집 안이나 WireGuard로 접속했는지 확인해 주세요.";
+  return "이 브라우저에서는 패스키를 쓸 수 없어요.";
+}
+
+for (const [button, act] of [["create", createPasskey], ["enter", usePasskey]]) {
+  $(button).addEventListener("click", async () => {
+    $("login-error").textContent = "";
+    $(button).disabled = true;
+    try {
+      await act();
+      poll();
+    } catch (error) {
+      if (error.status === 403) showLogin();
+      $("login-error").textContent = explain(error);
+    } finally {
+      $(button).disabled = false;
+    }
+  });
+}
+
+$("add").addEventListener("click", async () => {
+  $("notice").hidden = true;
+  $("add").disabled = true;
+  try {
+    await createPasskey();
+    $("notice").textContent = "패스키를 더했어요.";
+  } catch (error) {
+    $("notice").textContent = explain(error);
+  } finally {
+    $("add").disabled = false;
+    $("notice").hidden = false;
+  }
+});
+
+$("logout").addEventListener("click", async () => {
+  try {
+    await post("/logout");
+  } catch (error) {
+    if (!(error instanceof SignedOut)) return void ($("offline").hidden = false);
+  }
+  showLogin();
+});
+
+addEventListener("hashchange", openFromAddress);
+// 안 보이는 동안은 멈추고, 돌아오면 바로 새로 받는다.
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) polling?.abort();
+  else if ($("login").hidden) poll();
+});
+setInterval(() => { if (!document.hidden) draw(); }, 30_000);
+openFromAddress();

@@ -70,25 +70,30 @@ test("check는 닿지 않거나 답이 없어도 10초 안에 1로 끝난다", a
   assert.ok(Date.now() - began < 10_000);
 });
 
-test("new-key는 화면에 열쇠를 보이지 않고, naru만 저장한다", async (t) => {
+test("new-key는 열쇠를 화면에 보이고, naru만 저장한다", async (t) => {
   const { home, keyFile, run } = sandbox(t);
-  const clipboard = () => readFileSync(path.join(home, "clipboard"), "utf8");
-  const muse = await run("new-key", "muse");
-  const museKey = clipboard();
-  assert.match(museKey, /^[\w-]{43}$/);
-  assert.equal(muse.code, 0);
-  assert.ok(!muse.output.includes(museKey));
-  assert.ok(!existsSync(keyFile));
-
+  const shown = ({ output }) => /^[\w-]{43}$/m.exec(output)?.[0];
+  const keys = new Set();
+  for (const name of ["muse", "pickle", "duet", "dots"]) {
+    const result = await run("new-key", name);
+    assert.equal(result.code, 0);
+    assert.match(result.output, new RegExp(`KEY_${name.toUpperCase()}`));
+    keys.add(shown(result));
+    assert.ok(!existsSync(keyFile));
+  }
   const naru = await run("new-key", "naru");
   assert.equal(naru.code, 0);
-  assert.equal(readFileSync(keyFile, "utf8"), clipboard());
-  assert.notEqual(clipboard(), museKey);
-  assert.ok(!naru.output.includes(clipboard()));
+  assert.equal(readFileSync(keyFile, "utf8"), shown(naru));
   assert.equal(statSync(keyFile).mode & 0o777, 0o600);
+  keys.add(shown(naru));
+  assert.equal(keys.size, 5);
+  assert.ok(!keys.has(undefined));
 
-  const before = clipboard();
-  assert.equal((await run("new-key", "naru")).code, 1, "있는 열쇠를 덮어쓰지 않는다");
-  assert.equal(clipboard(), before);
+  const again = await run("new-key", "naru");
+  assert.equal(again.code, 1, "있는 열쇠를 덮어쓰지 않는다");
+  assert.equal(shown(again), undefined);
+  assert.equal(readFileSync(keyFile, "utf8"), shown(naru));
   assert.equal((await run("new-key", "nobody")).code, 1);
+  assert.equal((await run("new-key", "owner")).code, 1, "owner는 패스키로 들어간다");
+  assert.ok(!existsSync(path.join(home, "clipboard")), "클립보드는 쓰지 않는다");
 });

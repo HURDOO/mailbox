@@ -1,4 +1,3 @@
-import { spawnSync } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -10,10 +9,10 @@ const USAGE = `사용법:
   mailbox read                       읽지 않은 말을 JSON으로 출력
   mailbox ack <id...>                읽음 처리
   mailbox send <봇> --file <파일>    보내기
-  mailbox new-key <봇>               새 열쇠를 클립보드에 복사 (naru는 파일에도 저장)
+  mailbox new-key <이름>             새 열쇠를 만들어 화면에 표시 (naru는 파일에도 저장)
 
 주소는 환경변수 MAILBOX_URL로 바꿀 수 있습니다.`;
-const BOTS = ["naru", "muse", "pickle", "duet"];
+const KEY_NAMES = ["naru", "muse", "pickle", "duet", "dots"];
 const KEY_FILE = path.join(homedir(), ".config", "mailbox", "naru.key");
 
 class Failure extends Error {}
@@ -82,19 +81,19 @@ const commands = {
     }
   },
 
-  "new-key"(bot, ...rest) {
-    if (!BOTS.includes(bot) || rest.length) throw new Failure(`봇 이름: ${BOTS.join(", ")}`);
-    const save = bot === "naru";
+  "new-key"(name, ...rest) {
+    if (!KEY_NAMES.includes(name) || rest.length) throw new Failure(`이름: ${KEY_NAMES.join(", ")}`);
+    const save = name === "naru";
     if (save && existsSync(KEY_FILE)) {
       throw new Failure(`이미 열쇠가 있습니다. 바꾸려면 이 파일을 먼저 지우세요: ${KEY_FILE}`);
     }
     const key = randomBytes(32).toString("base64url");
-    if (spawnSync("pbcopy", { input: key }).status !== 0) throw new Failure("클립보드에 복사하지 못했습니다.");
     if (save) {
       mkdirSync(path.dirname(KEY_FILE), { recursive: true, mode: 0o700 });
       writeFileSync(KEY_FILE, key, { mode: 0o600, flag: "wx" });
     }
-    console.log(`KEY_${bot.toUpperCase()}에 넣을 새 열쇠를 클립보드에 복사했습니다.${save ? ` 저장: ${KEY_FILE}` : ""}`);
+    console.log(`KEY_${name.toUpperCase()}에 넣을 새 열쇠입니다. 다시 볼 수 없으니 지금 옮겨 두세요.\n\n${key}\n`);
+    if (save) console.log(`이 Mac에도 저장했습니다: ${KEY_FILE}`);
   },
 };
 

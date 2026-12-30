@@ -1,14 +1,20 @@
-import { timingSafeEqual } from "node:crypto";
+import { randomUUID, timingSafeEqual } from "node:crypto";
 import { createServer } from "node:http";
+import { isIP } from "node:net";
 import { sha256 } from "./config.mjs";
+import { CLEAR_COOKIE, Owner, PAGES } from "./owner.mjs";
 import { Store } from "./store.mjs";
+import { PasskeyError } from "./webauthn.mjs";
 
 const MAX_BODY = 16 * 1024;
 const MAX_TEXT = 8000;
 const MINUTE = 60_000;
 // 1분에 받는 수. 초인종은 있는 것끼리 따로 세어, 남이 틀린 주소를 두드려도 막히지 않는다.
-const LIMITS = { authFailure: 30, bellMiss: 60, bell: 60 };
+const LIMITS = { authFailure: 30, bellMiss: 60, bell: 60, passkeyStart: 30, passkeyFailure: 30 };
 const MAX_HELD = 4; // 봇 하나가 읽기와 초인종에 각각 동시에 붙들 수 있는 수
+const MAX_VIEWERS = 8; // 동시에 열어 둘 수 있는 owner 화면 수
+const BELL_GAP = 10_000; // 초인종을 다시 누르러 오는 사이. 이 동안은 계속 기다리는 것으로 본다.
+const SAVE_VISITS_EVERY = 5 * MINUTE; // SD 카드에 너무 자주 쓰지 않는다.
 
 class HttpError extends Error {
   constructor(status, code, extra = {}, headers = {}) {
@@ -21,6 +27,14 @@ export function createApp(config, { now = Date.now, log = console.log } = {}) {
   const store = new Store(config, now);
   const windows = new Map();
   const held = new Map(config.bots.map(({ name }) => [name, { read: new Set(), bell: new Set() }]));
+  const saved = store.visits();
+  const visits = new Map(config.bots.map(({ name }) =>
+    [name, { seenAt: null, bellAt: null, ...saved.get(name), bellUntil: 0, dirty: false }]));
+  const owner = new Owner(config, store, now);
+  if (owner.wiped) log(`${new Date(now()).toISOString()} passkeys reset`);
+  const viewers = new Set();
+  const boot = randomUUID();
+  let changes = 0;
   let closing = false;
 
   function limit(name, max) {
@@ -54,13 +68,65 @@ export function createApp(config, { now = Date.now, log = console.log } = {}) {
       throw new HttpError(401, "unauthorized", {}, { "www-authenticate": "Bearer" });
     }
     context.bot = bot.name;
+    visit(bot.name);
+    changed();
     return bot;
   }
 
+  function requireOwner(req, context) {
+    if (!owner.hasCookie(req.headers.cookie)) throw new HttpError(401, "unauthorized", { registered: owner.registered });
+    context.bot = "owner";
+  }
+
+  // 첫 패스키는 누구나(내부망에서) 만들 수 있고, 그 뒤로는 들어와 있는 기기에서만 더할 수 있다.
+  function requireMayAdd(req, context) {
+    if (owner.registered && !owner.hasCookie(req.headers.cookie)) throw new HttpError(403, "passkey_exists");
+    context.bot = "owner";
+  }
+
+  function checkPasskey(check) {
+    try {
+      return check();
+    } catch (error) {
+      if (!(error instanceof PasskeyError)) throw error;
+      limit("passkeyFailure", LIMITS.passkeyFailure);
+      throw new HttpError(401, "passkey_rejected");
+    }
+  }
+
+  // nginx가 X-Real-IP를 실제 접속 주소로 덮어쓴다. X-Forwarded-For는 바깥에서 적은 값이 섞이므로 보지 않는다.
+  // 헤더가 없거나 여러 개(Node가 쉼표로 잇는다)이거나 주소가 아니면 바깥이다.
+  function isInside(req) {
+    const address = req.headers["x-real-ip"] ?? "";
+    const version = isIP(address);
+    return version > 0 && config.ownerNetworks.check(address, `ipv${version}`);
+  }
+
+  function visit(name, bell = false) {
+    const record = visits.get(name);
+    record.seenAt = now();
+    if (bell) record.bellAt = record.seenAt;
+    record.dirty = true;
+  }
+
+  function saveVisits() {
+    for (const [name, record] of visits) {
+      if (record.dirty) store.saveVisit(name, record);
+      record.dirty = false;
+    }
+  }
+
+  const isWaiting = (name) => held.get(name).bell.size > 0 || now() < visits.get(name).bellUntil;
+
+  // 열려 있는 owner 화면에 달라진 것이 있다고 알린다.
+  function changed() {
+    changes += 1;
+    for (const done of [...viewers]) done();
+  }
+
   // 새 말이 오거나, 시간이 다 되거나, 상대가 끊거나, 서버가 꺼지면 끝난다.
-  function hold(kind, name, seconds, res) {
-    const waiting = held.get(name)[kind];
-    if (waiting.size >= MAX_HELD) throw tooMany("too_many_waiting", now() + 5000);
+  function hold(waiting, max, seconds, res) {
+    if (waiting.size >= max) throw tooMany("too_many_waiting", now() + 5000);
     return new Promise((resolve) => {
       const done = () => {
         clearTimeout(timer);
@@ -99,7 +165,7 @@ export function createApp(config, { now = Date.now, log = console.log } = {}) {
       const seconds = waitSeconds(query);
       let messages = store.unread(name);
       if (!messages.length && seconds && !closing) {
-        await hold("read", name, seconds, res);
+        await hold(held.get(name).read, MAX_HELD, seconds, res);
         if (res.destroyed) return null;
         messages = store.unread(name);
       }
@@ -117,6 +183,7 @@ export function createApp(config, { now = Date.now, log = console.log } = {}) {
       const body = { id: result.id, createdAt: new Date(result.createdAt).toISOString() };
       if (result.duplicate) return [200, { ...body, duplicate: true }];
       release(message.to);
+      changed();
       return [201, body];
     },
 
@@ -125,7 +192,9 @@ export function createApp(config, { now = Date.now, log = console.log } = {}) {
       const { ids } = await readJson(req);
       const valid = Array.isArray(ids) && ids.length > 0 && ids.length <= 100 && ids.every((id) => typeof id === "string");
       if (!valid) throw new HttpError(400, "invalid_ids");
-      return [200, { acked: store.ack(name, ids) }];
+      const acked = store.ack(name, ids);
+      changed();
+      return [200, { acked }];
     },
 
     "GET /bell/***": async ({ res, bellId, query, context }) => {
@@ -137,11 +206,87 @@ export function createApp(config, { now = Date.now, log = console.log } = {}) {
       context.bot = bot.name;
       limit(`bell:${bot.name}`, LIMITS.bell);
       const seconds = waitSeconds(query);
+      const record = visits.get(bot.name);
+      const wasWaiting = isWaiting(bot.name);
+      visit(bot.name, true);
+      let waited = false;
       if (!store.unreadCount(bot.name) && seconds && !closing) {
-        await hold("bell", bot.name, seconds, res);
+        const holding = hold(held.get(bot.name).bell, MAX_HELD, seconds, res);
+        if (!wasWaiting) changed();
+        await holding;
+        visit(bot.name, true);
+        waited = !res.destroyed;
+      }
+      const ringing = store.unreadCount(bot.name) > 0;
+      record.bellUntil = waited && !ringing ? now() + BELL_GAP : 0;
+      if (!isWaiting(bot.name)) changed();
+      if (res.destroyed) return null;
+      return ringing ? [200, { new: true }] : [204];
+    },
+  };
+
+  // owner 화면. 내부망이 아니면 아래 경로는 아예 없는 것과 같다.
+  const ownerHandlers = {
+    ...Object.fromEntries(Object.entries(PAGES).map(([path, [body, headers]]) => [`GET ${path}`, () => [200, body, headers]])),
+
+    "POST /passkey/start": ({ req, context }) => {
+      requireMayAdd(req, context);
+      limit("passkeyStart", LIMITS.passkeyStart);
+      return [200, owner.startAdding()];
+    },
+
+    "POST /passkey": async ({ req, context }) => {
+      const answer = await readJson(req);
+      // 여기부터는 끊기지 않고 이어지므로, 둘이 동시에 첫 패스키를 만들 수 없다.
+      requireMayAdd(req, context);
+      checkPasskey(() => owner.add(answer));
+      return [200, { ok: true }, { "set-cookie": owner.newCookie() }];
+    },
+
+    "POST /login/start": () => {
+      limit("passkeyStart", LIMITS.passkeyStart);
+      return [200, owner.startLogin()];
+    },
+
+    "POST /login": async ({ req, context }) => {
+      const answer = await readJson(req);
+      checkPasskey(() => owner.login(answer));
+      context.bot = "owner";
+      return [200, { ok: true }, { "set-cookie": owner.newCookie() }];
+    },
+
+    "POST /logout": ({ req, context }) => {
+      requireOwner(req, context);
+      return [200, { ok: true }, { "set-cookie": CLEAR_COOKIE }];
+    },
+
+    // 화면에 보일 모든 것. rev가 그대로면 달라질 때까지 붙들고 있는다.
+    "GET /view": async ({ req, res, query, context }) => {
+      requireOwner(req, context);
+      const seconds = waitSeconds(query);
+      const pair = readPair(query);
+      const after = readSeq(query, "after", 0);
+      if (seconds && query.get("rev") === `${boot}.${changes}` && !closing) {
+        await hold(viewers, MAX_VIEWERS, seconds, res);
         if (res.destroyed) return null;
       }
-      return store.unreadCount(bot.name) ? [200, { new: true }] : [204];
+      return [200, {
+        rev: `${boot}.${changes}`,
+        now: now(),
+        bots: config.bots.map(({ name }) => {
+          const { seenAt, bellAt } = visits.get(name);
+          return { name, seenAt, bellAt, waiting: isWaiting(name), unread: store.unreadCount(name) };
+        }),
+        pairs: store.pairs(),
+        ...(pair && { ...store.page(pair, { after }), unread: store.unreadBetween(pair) }),
+      }];
+    },
+
+    "GET /view/older": ({ req, query, context }) => {
+      requireOwner(req, context);
+      const pair = readPair(query);
+      if (!pair) throw new HttpError(400, "invalid_pair");
+      return [200, store.page(pair, { before: readSeq(query, "before") })];
     },
   };
 
@@ -150,7 +295,8 @@ export function createApp(config, { now = Date.now, log = console.log } = {}) {
     const [path, ...rest] = req.url.split("?");
     const bellId = /^\/bell\/([\w-]{32})$/.exec(path)?.[1];
     const route = `${req.method} ${bellId ? "/bell/***" : path}`;
-    const handler = Object.hasOwn(handlers, route) ? handlers[route] : null;
+    const handler = Object.hasOwn(handlers, route) ? handlers[route]
+      : Object.hasOwn(ownerHandlers, route) && isInside(req) ? ownerHandlers[route] : null;
     const context = { bot: "-" };
     res.on("close", () => {
       if (route === "GET /healthz" && res.statusCode === 200) return;
@@ -165,7 +311,7 @@ export function createApp(config, { now = Date.now, log = console.log } = {}) {
       const query = new URLSearchParams(rest.join("?"));
       const result = await handler({ req, res, query, bellId, context });
       if (!result) return;
-      [status, body] = result;
+      [status, body, headers = {}] = result;
     } catch (error) {
       if (res.destroyed) return;
       if (error instanceof HttpError) ({ status, body, headers } = error);
@@ -181,13 +327,14 @@ export function createApp(config, { now = Date.now, log = console.log } = {}) {
       ...(body && { "content-type": "application/json; charset=utf-8" }),
       ...headers,
     });
-    res.end(body && JSON.stringify(body));
+    res.end(typeof body === "string" ? body : body && JSON.stringify(body));
   }
 
   const server = createServer({ requestTimeout: 15_000, headersTimeout: 10_000 }, handle);
   server.maxConnections = 200;
   store.clean();
   const cleaner = setInterval(() => store.clean(), 60 * MINUTE);
+  const saver = setInterval(saveVisits, SAVE_VISITS_EVERY);
 
   return {
     server,
@@ -200,11 +347,14 @@ export function createApp(config, { now = Date.now, log = console.log } = {}) {
       if (closing) return;
       closing = true;
       clearInterval(cleaner);
+      clearInterval(saver);
       const closed = new Promise((resolve) => server.close(resolve));
       for (const { name } of config.bots) release(name);
+      changed();
       const force = setTimeout(() => server.closeAllConnections(), 5000);
       await closed;
       clearTimeout(force);
+      saveVisits();
       store.close();
     },
   };
@@ -217,6 +367,19 @@ function waitSeconds(query) {
     throw new HttpError(400, "invalid_wait");
   }
   return Number(values[0]);
+}
+
+function readPair(query) {
+  const value = query.get("pair");
+  if (value === null) return null;
+  if (!/^[a-z]{1,20},[a-z]{1,20}$/.test(value)) throw new HttpError(400, "invalid_pair");
+  return value.split(",");
+}
+
+function readSeq(query, name, fallback) {
+  const value = query.get(name) ?? fallback;
+  if (!/^\d{1,15}$/.test(value)) throw new HttpError(400, `invalid_${name}`);
+  return Number(value);
 }
 
 async function readJson(req) {

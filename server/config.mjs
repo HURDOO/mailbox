@@ -1,6 +1,7 @@
 import { createHash, createHmac } from "node:crypto";
+import { BlockList, isIP } from "node:net";
 
-export const BOT_NAMES = ["naru", "muse", "pickle", "duet"];
+export const BOT_NAMES = ["naru", "muse", "pickle", "duet", "dots"];
 const REQUIRED = new Set(["naru", "muse"]);
 
 export const sha256 = (value) => createHash("sha256").update(value).digest();
@@ -12,6 +13,18 @@ function positiveInteger(env, name, fallback) {
   const value = env[name] || String(fallback);
   if (!/^[1-9]\d{0,5}$/.test(value)) throw new Error(`${name}: 1 이상의 정수여야 합니다.`);
   return Number(value);
+}
+
+// owner 화면을 열어 줄 대역. 비어 있으면 화면은 어디서도 열리지 않는다.
+function networks(env, name) {
+  const list = new BlockList();
+  for (const entry of (env[name] ?? "").split(",").map((part) => part.trim()).filter(Boolean)) {
+    const [, address, prefix] = /^([\da-f.:]+)\/(\d{1,3})$/i.exec(entry) ?? [];
+    const version = isIP(address ?? "");
+    if (!version || Number(prefix) > (version === 4 ? 32 : 128)) throw new Error(`${name}: 192.168.0.0/16 같은 대역을 쉼표로 나눠 적습니다.`);
+    list.addSubnet(address, Number(prefix), `ipv${version}`);
+  }
+  return list;
 }
 
 // 오류에는 이름만 적고 값은 적지 않는다.
@@ -36,6 +49,8 @@ export function loadConfig(env) {
   const port = positiveInteger(env, "PORT", 3000);
   return {
     bots,
+    ownerNetworks: networks(env, "OWNER_NETWORKS"),
+    passkeyReset: positiveInteger(env, "OWNER_PASSKEY_RESET", 1),
     host: env.HOST || "127.0.0.1",
     port,
     baseUrl: (env.APP_BASE_URL || `http://127.0.0.1:${port}`).replace(/\/+$/, ""),

@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
 import { mkdirSync } from "node:fs";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -30,7 +30,26 @@ export class Store {
       ) STRICT;
       CREATE INDEX IF NOT EXISTS messages_unread ON messages (recipient, seq) WHERE read_at IS NULL;
       CREATE INDEX IF NOT EXISTS messages_pair ON messages (sender, recipient, seq);
+      CREATE TABLE IF NOT EXISTS visits (
+        bot TEXT PRIMARY KEY,
+        seen_at INTEGER NOT NULL,
+        bell_at INTEGER
+      ) STRICT;
+      CREATE TABLE IF NOT EXISTS owner (
+        only INTEGER PRIMARY KEY CHECK (only = 1),
+        reset INTEGER NOT NULL,
+        user_id TEXT NOT NULL,
+        cookie_secret BLOB NOT NULL
+      ) STRICT;
+      CREATE TABLE IF NOT EXISTS passkeys (
+        id TEXT PRIMARY KEY,
+        public_key BLOB NOT NULL,
+        counter INTEGER NOT NULL,
+        created_at INTEGER NOT NULL
+      ) STRICT;
     `);
+    const oneWay = `SELECT * FROM (SELECT * FROM messages
+      WHERE sender = ? AND recipient = ? AND seq > ? AND seq < ? ORDER BY seq DESC LIMIT ?)`;
     const sql = (text) => this.db.prepare(text);
     this.sql = {
       ping: sql("SELECT 1"),
@@ -45,6 +64,21 @@ export class Store {
         VALUES (?, ?, ?, ?, ?, ?, ?)`),
       ack: sql("UPDATE messages SET read_at = coalesce(read_at, ?) WHERE id = ? AND recipient = ?"),
       clean: sql("DELETE FROM messages WHERE read_at < ? OR (read_at IS NULL AND created_at < ?)"),
+      visits: sql("SELECT * FROM visits"),
+      saveVisit: sql("INSERT OR REPLACE INTO visits (bot, seen_at, bell_at) VALUES (?, ?, ?)"),
+      owner: sql("SELECT * FROM owner"),
+      keepReset: sql("UPDATE owner SET reset = ?"),
+      newOwner: sql("INSERT OR REPLACE INTO owner (only, reset, user_id, cookie_secret) VALUES (1, ?, ?, ?)"),
+      passkeys: sql("SELECT id, public_key AS publicKey, counter FROM passkeys"),
+      addPasskey: sql("INSERT INTO passkeys (id, public_key, counter, created_at) VALUES (?, ?, ?, ?)"),
+      setCounter: sql("UPDATE passkeys SET counter = ? WHERE id = ?"),
+      latest: sql(`SELECT sender, substr(text, 1, 100) AS text, created_at FROM messages WHERE seq = ?`),
+      directions: sql("SELECT sender, recipient, max(seq) AS seq FROM messages GROUP BY sender, recipient"),
+      unreadBetween: sql("SELECT seq FROM messages WHERE recipient = ? AND sender = ? AND read_at IS NULL"),
+      page: sql(`SELECT m.seq, m.sender, m.text, m.created_at, m.reply_to,
+          r.sender AS reply_sender, substr(r.text, 1, 100) AS reply_text
+        FROM (${oneWay} UNION ALL ${oneWay}) AS m LEFT JOIN messages AS r ON r.id = m.reply_to
+        ORDER BY m.seq DESC LIMIT ?`),
     };
   }
 
@@ -93,6 +127,77 @@ export class Store {
   ack(bot, ids) {
     const now = this.now();
     return [...new Set(ids)].filter((id) => this.sql.ack.run(now, id, bot).changes > 0);
+  }
+
+  visits() {
+    return new Map(this.sql.visits.all().map((row) => [row.bot, { seenAt: row.seen_at, bellAt: row.bell_at }]));
+  }
+
+  saveVisit(bot, { seenAt, bellAt }) {
+    this.sql.saveVisit.run(bot, seenAt, bellAt);
+  }
+
+  // 재설정 숫자가 커졌을 때만 패스키와 로그인을 지운다. 작아진 것은 예전 설정으로 배포한 것이라 숫자만 따라간다.
+  loadOwner(reset) {
+    const owner = this.sql.owner.get();
+    const wipe = Boolean(owner) && reset > owner.reset;
+    if (!owner || wipe) {
+      this.db.exec("BEGIN IMMEDIATE");
+      this.db.exec("DELETE FROM passkeys");
+      this.sql.newOwner.run(reset, randomBytes(32).toString("base64url"), randomBytes(32));
+      this.db.exec("COMMIT");
+    } else if (reset !== owner.reset) this.sql.keepReset.run(reset);
+    const { user_id: userId, cookie_secret: cookieSecret } = this.sql.owner.get();
+    return { userId, cookieSecret, wiped: wipe };
+  }
+
+  passkeys() {
+    return this.sql.passkeys.all();
+  }
+
+  addPasskey({ id, publicKey, counter }) {
+    this.sql.addPasskey.run(id, publicKey, counter, this.now());
+  }
+
+  setCounter(id, counter) {
+    this.sql.setCounter.run(counter, id);
+  }
+
+  // 아래 셋은 owner의 화면이 쓴다. 읽기만 하고 읽음 상태는 바꾸지 않는다.
+
+  // 말이 오간 적 있는 두 봇의 목록. 최근에 말한 순서.
+  pairs() {
+    const pairs = new Map();
+    for (const { sender, recipient, seq } of this.sql.directions.all()) {
+      const bots = [sender, recipient].sort();
+      const key = bots.join();
+      if (!(pairs.get(key)?.seq > seq)) pairs.set(key, { bots, seq });
+    }
+    return [...pairs.values()].sort((a, b) => b.seq - a.seq).map(({ bots, seq }) => {
+      const { sender, text, created_at: at } = this.sql.latest.get(seq);
+      return { bots, last: { from: sender, text, at } };
+    });
+  }
+
+  unreadBetween([a, b]) {
+    return [...this.sql.unreadBetween.all(a, b), ...this.sql.unreadBetween.all(b, a)].map(({ seq }) => seq);
+  }
+
+  // after와 before 사이에서 가장 최근 것들. 오래된 것부터 돌려준다.
+  page([a, b], { after = 0, before = Number.MAX_SAFE_INTEGER } = {}, size = 30) {
+    const range = [after, before, size + 1];
+    const rows = this.sql.page.all(a, b, ...range, b, a, ...range, size + 1);
+    return {
+      more: rows.length > size,
+      messages: rows.slice(0, size).reverse().map((row) => ({
+        seq: row.seq,
+        from: row.sender,
+        text: row.text,
+        at: row.created_at,
+        // 원래 말이 이미 지워졌으면 from과 text가 null이다.
+        ...(row.reply_to && { reply: { from: row.reply_sender, text: row.reply_text } }),
+      })),
+    };
   }
 
   clean() {
