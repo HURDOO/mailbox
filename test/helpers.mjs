@@ -36,7 +36,7 @@ export async function start(t, { env = {}, dataDir, options } = {}) {
       res.on("error", reject);
       res.on("end", () => {
         const text = Buffer.concat(chunks).toString();
-        resolve({ status: res.statusCode, headers: res.headers, text, body: /json/.test(res.headers["content-type"]) ? JSON.parse(text) : null });
+        resolve({ status: res.statusCode, headers: res.headers, text, body: text && /json/.test(res.headers["content-type"]) ? JSON.parse(text) : null });
       });
     });
     req.on("error", reject);

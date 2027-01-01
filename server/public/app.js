@@ -102,6 +102,7 @@ function drawBots() {
     if (bot.links.length) item.append(make("p", "note", `이어진 ${bot.person ? "내" : "다른 사람의"} 봇: ${bot.links.map(nameOf).join(", ")}`));
     else if (bot.person) item.append(make("p", "problem", "이어진 내 봇이 없어요. ⋯에서 골라 주세요."));
     if (mailProblem(bot)) item.append(make("p", "problem", mailProblem(bot)));
+    if (bot.connectedAt) item.append(make("p", "note", `Gemini와 이어져 있어요(${shortDayFormat.format(bot.connectedAt)}부터).`));
     if (codeState(bot)) item.append(make("p", "note", codeState(bot)));
     return item;
   }));
@@ -211,6 +212,7 @@ function draw() {
   if (!view) return;
   for (const note of document.querySelectorAll("[data-mail-off]")) note.textContent = MAIL_OFF[view.mail.problem] ?? "";
   $("code-state").textContent = codeState(view.bots.find(({ name }) => name === codeFor) ?? {});
+  $("connect-open").hidden = !view.connecting;
   drawBots();
   drawPairs();
   drawTalkHeader();
@@ -401,6 +403,7 @@ const BOT_ERRORS = {
   name_taken: "이미 있는 영어 이름이에요.",
   label_taken: "이미 있는 보일 이름이에요.",
   unknown_bot: "이미 빠진 봇이에요.",
+  unknown_number: "그 번호로 기다리는 요청이 없어요. 번호를 다시 보거나 Gemini에서 처음부터 다시 연결해 주세요.",
   invalid_mail: "메일 주소를 하나만 정확히 적어 주세요.",
   no_mail: "알림 메일 주소를 먼저 저장해 주세요.",
 };
@@ -463,6 +466,50 @@ $("new-bot-form").addEventListener("submit", async (event) => {
     $("new-bot-submit").disabled = false;
   }
 });
+
+// Gemini 연결 요청. 번호는 이 화면에 보이지 않으므로, Gemini 쪽 창을 보고 적어야 승인된다.
+function showConnectHint() {
+  const bot = view.bots.find(({ name }) => name === $("connect-bot").value);
+  $("connect-hint").textContent = !view.bots.length ? "봇이 아직 없어요. 봇 추가로 먼저 만들어 주세요."
+    : bot?.connectedAt ? "이미 Gemini와 이어진 봇이에요. 승인하면 앞의 연결은 끊겨요." : "";
+  $("connect-approve").disabled = !bot;
+}
+$("connect-bot").addEventListener("change", showConnectHint);
+$("connect-open").addEventListener("click", () => {
+  $("connect-form").reset();
+  $("connect-error").textContent = "";
+  // 엉뚱한 봇으로 잇지 않게 처음에는 아무것도 고르지 않는다.
+  const none = make("option", "", "골라 주세요");
+  none.value = "";
+  $("connect-bot").replaceChildren(none, ...view.bots.map(({ name, label, person }) => {
+    const option = make("option", "", person ? `${label} (${person}의 봇)` : label);
+    option.value = name;
+    return option;
+  }));
+  showConnectHint();
+  $("connect").showModal();
+});
+
+async function decideConnect(path, done) {
+  $("connect-error").textContent = "";
+  $("connect-approve").disabled = $("connect-deny").disabled = true;
+  try {
+    await post(path, { number: $("connect-number").value.replace(/\D/g, ""), name: $("connect-bot").value });
+    $("connect").close();
+    $("notice").textContent = done;
+    $("notice").hidden = false;
+  } catch (error) {
+    $("connect-error").textContent = explainBot(error) ?? "";
+  } finally {
+    $("connect-deny").disabled = false;
+    if (view) showConnectHint();
+  }
+}
+$("connect-form").addEventListener("submit", (event) => {
+  event.preventDefault();
+  decideConnect("/connect", "승인했어요. Gemini 쪽 창이 저절로 넘어가요.");
+});
+$("connect-deny").addEventListener("click", () => decideConnect("/connect/deny", "연결 요청을 거절했어요."));
 
 let codeFor = null; // 번호를 썼는지 지켜볼 봇
 
@@ -564,6 +611,11 @@ $("bots").addEventListener("click", ({ target }) => {
     const { problem } = await post("/bots/mail/test", { name });
     return problem ? MAIL_PROBLEMS[problem] : "시험 메일을 보냈어요. 봇이 깨어나는지 봐 주세요.";
   });
+  $("disconnect").hidden = !bot.connectedAt;
+  $("disconnect").onclick = () => askFirst(
+    `${label}에 이어진 Gemini가 바로 우체통을 쓸 수 없게 됩니다. 봇과 열쇠는 그대로예요. 다시 쓰려면 Gemini에서 처음부터 다시 연결해야 해요.`,
+    "연결 끊기", () => post("/bots/disconnect", { name }),
+  );
   $("renew").onclick = () => askFirst(
     `${label}의 지금 열쇠와 초인종 주소를 바로 못 쓰게 됩니다. 새 열쇠를 봇에게 다시 넣어 줄 때까지 ${label}은(는) 말을 주고받을 수 없어요.`,
     "새 열쇠 만들기", async () => showGuide(await post("/bots/key", { name })),

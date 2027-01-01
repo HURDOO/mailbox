@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta name="format-detection" content="telephone=no">
+<meta name="robots" content="noindex">
+<title>우체통 연결</title>
+<link rel="icon" href="data:,">
+<style>
+:root {
+  color-scheme: light dark;
+  --ink: light-dark(#18202a, #e8ecf1);
+  --quiet: light-dark(#56616e, #a0abb8);
+  font: 16px/1.5 -apple-system, BlinkMacSystemFont, "Apple SD Gothic Neo", "Noto Sans KR", "Malgun Gothic", sans-serif;
+}
+* { box-sizing: border-box; margin: 0; }
+body { min-height: 100dvh; display: grid; place-items: center; padding: 24px; background: light-dark(#eef1f4, #12161b); color: var(--ink); word-break: keep-all; }
+main { width: 100%; max-width: 380px; }
+h1 { font-size: 1.5rem; letter-spacing: -.02em; margin-bottom: 8px; }
+#number { margin: 20px 0; padding: 16px; border: 1px solid light-dark(#d5dbe2, #303842); border-radius: 14px; background: light-dark(#fff, #1c2229); text-align: center; }
+#number strong { display: block; font-size: 2.5rem; line-height: 1.2; letter-spacing: .06em; font-variant-numeric: tabular-nums; }
+.quiet { color: var(--quiet); font-size: .875rem; }
+#status { margin: 16px 0; font-weight: 600; }
+[data-state="over"] .waiting, [data-state="waiting"] #problem { display: none; }
+</style>
+</head>
+<body data-state="{{state}}" data-secret="{{secret}}">
+<main>
+  <div class="waiting">
+    <h1>우체통 화면에서 승인해 주세요</h1>
+    <p>우체통 화면을 열고 <b>연결 요청</b>에 이 번호를 적어 주세요.</p>
+    <p id="number"><span class="quiet">확인 번호</span><strong>{{number}}</strong></p>
+    <p id="status" role="status">승인을 기다리고 있어요.</p>
+    <p class="quiet">10분 동안 쓸 수 있어요. 승인하면 이 창이 저절로 넘어가니 닫지 마세요. 직접 연 것이 아니면 이 창을 닫고, 번호를 아무에게도 알려 주지 마세요.</p>
+  </div>
+  <div id="problem">
+    <h1>연결하지 못했어요</h1>
+    <p id="problem-text" role="alert">{{problem}}</p>
+  </div>
+</main>
+<script>
+const { state, secret } = document.body.dataset;
+
+function stop(text) {
+  document.getElementById("problem-text").textContent = text;
+  document.body.dataset.state = "over";
+}
+
+async function wait() {
+  let pause = 1000;
+  for (;;) {
+    try {
+      const response = await fetch("/oauth/wait", { method: "POST", body: JSON.stringify({ secret }), signal: AbortSignal.timeout(40_000) });
+      if (response.status === 404) return stop("요청한 지 오래됐거나 이미 끝난 연결이에요. Gemini에서 처음부터 다시 연결해 주세요.");
+      if (!response.ok) throw new Error();
+      const { redirect } = await response.json();
+      if (redirect) {
+        document.getElementById("status").textContent = "Gemini로 돌아가고 있어요.";
+        return location.replace(redirect);
+      }
+      pause = 1000;
+    } catch {
+      await new Promise((resolve) => setTimeout(resolve, pause));
+      pause = Math.min(pause * 2, 15_000);
+    }
+  }
+}
+if (state === "waiting") wait();
+</script>
+</body>
+</html>

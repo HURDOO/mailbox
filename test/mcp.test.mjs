@@ -79,7 +79,9 @@ test("MCP: 열쇠가 없거나 틀리면 401, 실패는 /api/와 함께 센다",
   const wrong = (key) => client(call, key).rpc("tools/list");
   for (const key of [undefined, testKey(), `${keys.naru}x`]) {
     const result = await wrong(key);
-    assert.deepEqual([result.status, result.body, result.headers["www-authenticate"]], [401, { error: "unauthorized" }, "Bearer"]);
+    assert.deepEqual([result.status, result.body], [401, { error: "unauthorized" }]);
+    // 헤더 없이 온 쪽에만 OAuth를 알린다
+    assert.match(result.headers["www-authenticate"], key ? /^Bearer$/ : /^Bearer resource_metadata="[^"]+"$/);
   }
   assert.equal((await call("POST", `/mcp?key=${keys.naru}`, { body: {} })).status, 401);
   for (let i = 0; i < 26; i += 1) assert.equal((await call("GET", "/api/me", { key: "wrong" })).status, 401);

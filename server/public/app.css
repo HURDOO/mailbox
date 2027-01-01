@@ -49,6 +49,8 @@ time, dd { font-variant-numeric: tabular-nums; }
 #add, #logout { background: none; border-color: transparent; color: var(--quiet); padding: 0 10px; }
 #logout { margin-right: -10px; }
 #notice { background: var(--raised); border-radius: 10px; padding: 8px 14px; margin-top: 8px; font-size: .9375rem; }
+#connect-open { display: block; width: 100%; margin-top: 8px; padding: 10px 14px; text-align: left; background: var(--raised); border-color: transparent; font-size: .9375rem; }
+#connect-open strong { display: block; }
 #talk { display: none; flex-direction: column; position: relative; }
 .talking #home { display: none; }
 .talking #talk { display: flex; }
@@ -108,7 +110,7 @@ dialog::backdrop { background: rgb(0 0 0 / .5); }
 dialog h2 { font-size: 1.25rem; margin-bottom: 8px; }
 dialog h3 { font-size: .9375rem; margin: 18px 0 8px; }
 dialog label { display: block; font-weight: 600; margin-top: 12px; }
-dialog input, dialog textarea { display: block; width: 100%; font: inherit; color: inherit; background: var(--ground); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; margin: 4px 0 8px; }
+dialog input, dialog select, dialog textarea { display: block; width: 100%; font: inherit; color: inherit; background: var(--ground); border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; margin: 4px 0 8px; }
 dialog textarea { font-size: .8125rem; resize: vertical; }
 #key-value { font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 1rem; }
 dialog .main { background: var(--post-fill); border-color: transparent; color: #fff; font-weight: 600; }

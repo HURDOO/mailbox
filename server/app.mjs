@@ -5,6 +5,7 @@ import { Bots, guideFor, mailChangeGuide } from "./bots.mjs";
 import { Gmail } from "./gmail.mjs";
 import { Mailer } from "./mailer.mjs";
 import { answerMcp, parseError } from "./mcp.mjs";
+import { OAuth, OAuthError, placeOf, problemPage, waitPage } from "./oauth.mjs";
 import { CLEAR_COOKIE, Owner, PAGES } from "./owner.mjs";
 import { Store } from "./store.mjs";
 import { POLL_GAP, Waits } from "./waits.mjs";
@@ -16,7 +17,8 @@ const MAX_MCP_BODY = 64 * 1024;
 const MAX_TEXT = 8000;
 const MINUTE = 60_000;
 // 1분에 받는 수. 초인종은 있는 것끼리 따로 세어, 남이 틀린 주소를 두드려도 막히지 않는다.
-const LIMITS = { authFailure: 30, bellMiss: 60, bell: 60, passkeyStart: 30, passkeyFailure: 30, codeFailure: 30 };
+const LIMITS = { authFailure: 30, bellMiss: 60, bell: 60, passkeyStart: 30, passkeyFailure: 30, codeFailure: 30,
+  connectOpen: 10, connectMiss: 60, tokenFailure: 60 }; // connectOpen은 접속한 주소마다
 const MAX_HELD = 4; // 봇 하나가 읽기와 초인종에 각각 동시에 붙들 수 있는 수
 const MAX_VIEWERS = 8; // 동시에 열어 둘 수 있는 owner 화면 수
 const BELL_GAP = 10_000; // 초인종을 다시 누르러 오는 사이. 이 동안은 계속 기다리는 것으로 본다.
@@ -35,6 +37,7 @@ export function createApp(config, { now = Date.now, log = console.log, google, m
   const bots = new Bots(store, config.legacyKeys, now);
   const waits = new Waits(store, now);
   const owner = new Owner(config, store, now);
+  const oauth = new OAuth(config, store, bots, now);
   if (owner.wiped) log(`${new Date(now()).toISOString()} passkeys reset`);
   const gmail = config.gmail.setting ? new Gmail(config.gmail.setting, { now, ...google }) : null;
   const mailer = new Mailer({
@@ -49,6 +52,8 @@ export function createApp(config, { now = Date.now, log = console.log, google, m
     const time = now();
     let window = windows.get(name);
     if (!window || time < window.start || time >= window.start + MINUTE) {
+      // 접속한 주소마다 세는 것이 있어, 많아지면 지난 것을 버린다.
+      if (windows.size > 500) for (const [key, { start }] of windows) if (time >= start + MINUTE) windows.delete(key);
       window = { start: time, count: 0 };
       windows.set(name, window);
     }
@@ -61,12 +66,15 @@ export function createApp(config, { now = Date.now, log = console.log, google, m
     return new HttpError(429, code, { retryAt: new Date(retryAt).toISOString() }, { "retry-after": seconds });
   }
 
-  function authenticate(req, context) {
-    const key = /^Bearer ([\x21-\x7e]+)$/i.exec(req.headers.authorization ?? "")?.[1];
-    const bot = key && bots.byKey(key);
+  const bearerOf = (req) => /^Bearer ([\x21-\x7e]+)$/i.exec(req.headers.authorization ?? "")?.[1];
+
+  // 봇의 열쇠는 어디서나, OAuth의 토큰은 /mcp에서만 통한다. /mcp만 byToken을 준다.
+  function authenticate(req, context, byToken = () => null, denied = unauthorized) {
+    const key = bearerOf(req);
+    const bot = key && (bots.byKey(key) ?? byToken(key));
     if (!bot) {
       limit("authFailure", LIMITS.authFailure);
-      throw unauthorized();
+      throw denied(req);
     }
     context.bot = bot.name;
     visit(bot);
@@ -75,6 +83,15 @@ export function createApp(config, { now = Date.now, log = console.log, google, m
   }
 
   const unauthorized = () => new HttpError(401, "unauthorized", {}, { "www-authenticate": "Bearer" });
+
+  // OAuth를 쓰라는 말은 헤더 없이 왔거나 우리 토큰을 가져온 쪽에만 한다.
+  // 틀린 열쇠를 헤더로 가져온 기존 커넥터는 전과 똑같은 답을 받아, OAuth를 하려 들지 않는다.
+  function mcpUnauthorized(req) {
+    const isToken = oauth.isAccess(bearerOf(req) ?? "");
+    if (req.headers.authorization !== undefined && !isToken) return unauthorized();
+    const challenge = `Bearer ${isToken ? 'error="invalid_token", ' : ""}resource_metadata="${oauth.resourceMetadata}"`;
+    return new HttpError(401, "unauthorized", {}, { "www-authenticate": challenge });
+  }
 
   // 기다리거나 본문을 받는 사이에 열쇠가 바뀌거나 봇이 빠졌으면 거기서 멈춘다.
   function stillCurrent(bot) {
@@ -236,8 +253,11 @@ export function createApp(config, { now = Date.now, log = console.log, google, m
   async function mcp({ req, context }) {
     const { origin } = req.headers;
     if (origin !== undefined && !origins.has(origin)) throw new HttpError(403, "forbidden_origin");
+    // Gemini가 헤더 없는 HEAD로 401을 확인한다는 기록이 있다. 열쇠를 대 보는 것이 아니므로 실패로 세지 않는다.
+    if (req.method === "HEAD" && req.headers.authorization === undefined) throw mcpUnauthorized(req);
     if (req.method !== "POST") throw new HttpError(405, "method_not_allowed", {}, { allow: "POST" });
-    const bot = authenticate(req, context);
+    const byToken = (token) => oauth.byAccess(token);
+    const bot = authenticate(req, context, byToken, mcpUnauthorized);
     let body;
     try {
       body = await readBody(req, MAX_MCP_BODY);
@@ -246,10 +266,85 @@ export function createApp(config, { now = Date.now, log = console.log, google, m
       throw error;
     }
     stillCurrent(bot);
+    const key = bearerOf(req);
+    if (oauth.isAccess(key) && !bots.byKey(key) && !byToken(key)) throw mcpUnauthorized(req); // 본문을 받는 사이에 끊겼다
     return answerMcp(req.headers, body, serve(bot));
   }
 
+  const CONNECT_PROBLEMS = {
+    client: [400, "이 연결 요청은 받을 수 없어요. Gemini에서 처음부터 다시 연결해 주세요."],
+    busy: [429, "지금은 연결 요청이 너무 많아요. 잠시 뒤에 다시 해 주세요."],
+  };
+
+  // OAuth의 오류도 {"error":"코드"}다. 틀린 것만 세므로 올바른 요청은 막히지 않는다.
+  async function grantWith(req, act) {
+    const form = new URLSearchParams((await readBytes(req, MAX_BODY)).toString());
+    try {
+      return act(form, req.headers.authorization);
+    } catch (error) {
+      if (!(error instanceof OAuthError)) throw error;
+      limit("tokenFailure", LIMITS.tokenFailure);
+      throw new HttpError(error.status, error.code, {}, error.headers);
+    }
+  }
+
   const handlers = {
+    "GET /.well-known/oauth-authorization-server": () => [200, oauth.serverMetadata()],
+    "GET /.well-known/oauth-protected-resource": () => [200, oauth.protectedResource()],
+    "GET /.well-known/oauth-protected-resource/mcp": () => [200, oauth.protectedResource()],
+
+    "POST /oauth/register": async ({ req }) => {
+      const input = await readJson(req);
+      try {
+        return [201, oauth.register(input)];
+      } catch (error) {
+        if (!(error instanceof OAuthError)) throw error;
+        throw new HttpError(error.status, error.code);
+      }
+    },
+
+    // 사람의 브라우저가 연다. 잘못된 것도 글로 답한다.
+    "GET /oauth/authorize": ({ req, query }) => {
+      const place = placeOf(req.headers["x-real-ip"] ?? "");
+      try {
+        limit(`connect:${place}`, LIMITS.connectOpen);
+      } catch (error) {
+        return problemPage(429, CONNECT_PROBLEMS.busy[1], error.headers);
+      }
+      const { problem, redirect, ...opened } = oauth.open(query, place);
+      if (problem) return problemPage(...CONNECT_PROBLEMS[problem]);
+      if (redirect) return [302, undefined, { location: redirect }];
+      changed();
+      return waitPage(opened);
+    },
+
+    // 승인 페이지가 owner의 답을 기다린다. 페이지에만 있는 비밀값으로 찾으므로 다른 브라우저는 받을 수 없다.
+    "POST /oauth/wait": async ({ req, res }) => {
+      const { secret } = await readJson(req);
+      const find = () => {
+        const request = oauth.find(secret);
+        if (request) return request;
+        limit("connectMiss", LIMITS.connectMiss);
+        throw new HttpError(404, "not_found");
+      };
+      const request = find();
+      if (request.state === "waiting" && !closing) await hold(request.held, 2, 25, res);
+      return res.destroyed ? null : [200, { redirect: oauth.answer(find()) }];
+    },
+
+    "POST /oauth/token": async ({ req, query, context }) => {
+      const { bot, answer } = await grantWith(req, (form, header) => oauth.token(form, query, header));
+      context.bot = bot.name;
+      changed();
+      return [200, answer];
+    },
+
+    "POST /oauth/revoke": async ({ req, context }) => {
+      context.bot = await grantWith(req, (form, header) => oauth.revoke(form, header)) ?? "-";
+      changed();
+      return [200, {}];
+    },
+
     "GET /healthz": () => {
       store.ping();
       return [200, { ok: true }];
@@ -360,6 +455,24 @@ export function createApp(config, { now = Date.now, log = console.log, google, m
     return [200, { ok: true }];
   }
 
+  // Gemini 쪽 페이지에 나온 번호를 owner가 적어 고른다. name이 없으면 거절이다.
+  function decideConnect({ number, name }, approve) {
+    const bot = approve ? bots.get(name) : null;
+    if (approve && !bot) throw new HttpError(404, "unknown_bot");
+    const request = oauth.decide(number, bot);
+    if (!request) throw new HttpError(404, "unknown_number");
+    for (const done of [...request.held]) done();
+    changed();
+    return [200, { ok: true }];
+  }
+
+  function disconnect({ name }) {
+    if (!bots.has(name)) throw new HttpError(404, "unknown_bot");
+    store.dropGrant(name);
+    changed();
+    return [200, { ok: true }];
+  }
+
   async function testMail({ name }) {
     const bot = bots.get(name);
     if (!bot) throw new HttpError(404, "unknown_bot");
@@ -414,6 +527,9 @@ export function createApp(config, { now = Date.now, log = console.log, google, m
     "POST /bots/key": ({ req, context }) => manage(req, context, ({ name, code }) => answerKey(code ? bots.issueCode(name) : bots.renew(name), 200, true)),
     "POST /bots/remove": ({ req, context }) => manage(req, context, ({ name }) => answerKey(bots.remove(name), 200)),
     "POST /bots/links": ({ req, context }) => manage(req, context, changeLinks),
+    "POST /bots/disconnect": ({ req, context }) => manage(req, context, disconnect),
+    "POST /connect": ({ req, context }) => manage(req, context, (input) => decideConnect(input, true)),
+    "POST /connect/deny": ({ req, context }) => manage(req, context, (input) => decideConnect(input, false)),
     "POST /bots/mail": ({ req, context }) => manage(req, context, changeMail),
     "POST /bots/mail/test": ({ req, context }) => manage(req, context, testMail),
 
@@ -428,16 +544,19 @@ export function createApp(config, { now = Date.now, log = console.log, google, m
         if (res.destroyed) return null;
       }
       const codes = store.codes();
+      const grants = store.grants();
       return [200, {
         rev: `${boot}.${changes}`,
         now: now(),
         mail: { from: gmail?.from ?? null, problem: config.gmail.problem ?? null },
+        connecting: oauth.waitingCount, // 승인을 기다리는 수. 번호는 Gemini 쪽 페이지에만 보인다.
         bots: bots.list().map((bot) => {
           const { name, label, createdAt, seenAt, bellAt, mail, person } = bot;
           return {
             name, label, createdAt, seenAt, bellAt, waiting: isWaiting(bot), unread: store.unreadCount(name),
             mail: mail.to && { to: mail.to, sentAt: mail.sentAt, problem: mailer.limited(mail) ? "limit" : mail.problem },
             code: codes.get(name) ?? null,
+            connectedAt: grants.get(name) ?? null, // OAuth로 이은 때
             person, // 다른 사람의 봇이면 그 사람을 부르는 이름. 이 화면에만 나간다.
             links: bots.peersOf(bot).filter((peer) => peer.person !== person).map((peer) => peer.name),
           };
@@ -522,6 +641,7 @@ export function createApp(config, { now = Date.now, log = console.log, google, m
       clearInterval(mailTimer);
       const closed = new Promise((resolve) => server.close(resolve));
       for (const bot of bots.list()) release(bot);
+      oauth.release();
       changed();
       const force = setTimeout(() => server.closeAllConnections(), 5000);
       await mailer.close();
@@ -555,7 +675,7 @@ function readSeq(query, name, fallback) {
   return Number(value);
 }
 
-async function readBody(req, max) {
+async function readBytes(req, max) {
   const chunks = [];
   let size = 0;
   if (Number(req.headers["content-length"]) > max) throw new HttpError(413, "body_too_large");
@@ -565,8 +685,13 @@ async function readBody(req, max) {
     if (size > max) throw new HttpError(413, "body_too_large");
     chunks.push(chunk);
   }
+  return Buffer.concat(chunks);
+}
+
+async function readBody(req, max) {
+  const bytes = await readBytes(req, max);
   try {
-    return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks)));
+    return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(bytes));
   } catch {
     throw new HttpError(400, "invalid_json");
   }

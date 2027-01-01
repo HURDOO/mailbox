@@ -38,6 +38,7 @@
       <button id="logout" type="button">나가기</button>
     </header>
     <p id="notice" role="status" hidden></p>
+    <button id="connect-open" type="button" hidden><strong>연결 요청이 왔어요</strong>Gemini에서 직접 시작했을 때만 눌러 주세요.</button>
     <div class="heading">
       <h2>봇</h2>
       <button id="add-bot" type="button">봇 추가</button>
@@ -112,6 +113,24 @@
   </form>
 </dialog>
 
+<dialog id="connect" aria-labelledby="connect-title">
+  <form id="connect-form" novalidate>
+    <h2 id="connect-title">Gemini 연결 요청</h2>
+    <p class="hint">내가 Gemini에서 직접 연 창의 번호만 적어 주세요. 다른 사람이 알려 준 번호를 적으면 그 사람의 Gemini가 내 봇이 돼요.</p>
+    <label for="connect-number">Gemini 쪽 창에 보이는 확인 번호</label>
+    <input id="connect-number" inputmode="numeric" autocomplete="off" placeholder="예: 123 456">
+    <label for="connect-bot">어느 봇으로 이을까요?</label>
+    <select id="connect-bot"></select>
+    <p id="connect-hint" class="hint"></p>
+    <p id="connect-error" class="error" role="alert"></p>
+    <div class="actions">
+      <button type="button" data-close>닫기</button>
+      <button id="connect-deny" type="button" class="danger">거절</button>
+      <button id="connect-approve" class="main">승인</button>
+    </div>
+  </form>
+</dialog>
+
 <dialog id="new-key" closedby="none" aria-labelledby="new-key-title">
   <h2 id="new-key-title"></h2>
   <div id="key-part">
@@ -154,6 +173,7 @@
       </div>
       <p id="mail-result" role="status"></p>
     </form>
+    <button id="disconnect" type="button">Gemini 연결 끊기</button>
     <button id="renew-code" type="button">번호로 새 열쇠 주기</button>
     <button id="renew" type="button">새 열쇠를 직접 넣기 <span class="optional">(커넥터, 비밀 저장소)</span></button>
     <button id="remove" type="button" class="danger">이 봇 빼기</button>

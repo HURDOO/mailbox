@@ -71,6 +71,24 @@ export class Store {
         outcome TEXT,
         unread INTEGER NOT NULL DEFAULT 0
       ) STRICT;
+      -- OAuth로 이은 것. 봇마다 하나이고, 이을 때의 열쇠에 묶여 있다. 이전 이미지는 이 세 표를 모르고 그대로 남겨 둔다.
+      CREATE TABLE IF NOT EXISTS grants (
+        bot TEXT PRIMARY KEY,
+        key_hash BLOB NOT NULL,
+        client BLOB NOT NULL,
+        refresh_hash BLOB NOT NULL UNIQUE,
+        expires_at INTEGER NOT NULL,
+        created_at INTEGER NOT NULL
+      ) STRICT;
+      CREATE TABLE IF NOT EXISTS accesses (
+        hash BLOB PRIMARY KEY,
+        bot TEXT NOT NULL,
+        expires_at INTEGER NOT NULL
+      ) STRICT;
+      CREATE TABLE IF NOT EXISTS oauth (
+        only INTEGER PRIMARY KEY CHECK (only = 1),
+        secret BLOB NOT NULL
+      ) STRICT;
       CREATE TABLE IF NOT EXISTS owner (
         only INTEGER PRIMARY KEY CHECK (only = 1),
         reset INTEGER NOT NULL,
@@ -98,6 +116,8 @@ export class Store {
     const oneWay = `SELECT * FROM (SELECT * FROM messages
       WHERE sender = ? AND recipient = ? AND seq > ? AND seq < ? ORDER BY seq DESC LIMIT ?)`;
     const sql = (text) => this.db.prepare(text);
+    const keys = `SELECT key_hash FROM bots WHERE key_hash IS NOT NULL
+      UNION ALL SELECT key_hash FROM guests WHERE key_hash IS NOT NULL`;
     this.sql = {
       ping: sql("SELECT 1"),
       unread: sql(`SELECT *, (SELECT person FROM guests WHERE name = sender)
@@ -142,8 +162,25 @@ export class Store {
       addWait: sql("INSERT INTO waits (id, key_hash, created_at) VALUES (?, ?, ?)"),
       endWait: sql("UPDATE waits SET ended_at = ?, outcome = ?, unread = ? WHERE id = ?"),
       cleanWaits: sql("DELETE FROM waits WHERE created_at < ?"),
-      dropLostWaits: sql(`DELETE FROM waits WHERE key_hash NOT IN (SELECT key_hash FROM bots WHERE key_hash IS NOT NULL
-        UNION ALL SELECT key_hash FROM guests WHERE key_hash IS NOT NULL)`),
+      dropLostWaits: sql(`DELETE FROM waits WHERE key_hash NOT IN (${keys})`),
+      dropLostGrants: sql(`DELETE FROM grants WHERE key_hash NOT IN (${keys})`),
+      cleanGrants: sql("DELETE FROM grants WHERE expires_at <= ?"),
+      cleanAccesses: sql("DELETE FROM accesses WHERE expires_at <= ? OR bot NOT IN (SELECT bot FROM grants)"),
+      grants: sql("SELECT bot, created_at AS createdAt FROM grants WHERE expires_at > ?"),
+      grantByRefresh: sql("SELECT bot, key_hash AS keyHash, client FROM grants WHERE refresh_hash = ? AND expires_at > ?"),
+      grantByAccess: sql(`SELECT g.bot, key_hash AS keyHash, client FROM accesses AS a JOIN grants AS g ON g.bot = a.bot
+        WHERE a.hash = ? AND a.expires_at > ?`),
+      saveGrant: sql(`INSERT OR REPLACE INTO grants (bot, key_hash, client, refresh_hash, expires_at, created_at)
+        VALUES (?, ?, ?, ?, ?, ?)`),
+      extendGrant: sql("UPDATE grants SET expires_at = ? WHERE bot = ?"),
+      dropGrant: sql("DELETE FROM grants WHERE bot = ?"),
+      addAccess: sql("INSERT INTO accesses (hash, bot, expires_at) VALUES (?, ?, ?)"),
+      // 갱신이 겹쳐도 방금 준 토큰이 끊기지 않게 최근 것 다섯을 둔다.
+      trimAccesses: sql(`DELETE FROM accesses WHERE bot = ?1 AND rowid NOT IN
+        (SELECT rowid FROM accesses WHERE bot = ?1 ORDER BY rowid DESC LIMIT 5)`),
+      dropAccesses: sql("DELETE FROM accesses WHERE bot = ?"),
+      oauthSecret: sql("SELECT secret FROM oauth"),
+      newOauthSecret: sql("INSERT INTO oauth (only, secret) VALUES (1, ?)"),
       owner: sql("SELECT * FROM owner"),
       keepReset: sql("UPDATE owner SET reset = ?"),
       newOwner: sql("INSERT OR REPLACE INTO owner (only, reset, user_id, cookie_secret) VALUES (1, ?, ?, ?)"),
@@ -283,7 +320,7 @@ export class Store {
         if (person) this.sql.saveGuest.run(name, person, keyHash, bellId);
         if (links) this.#relink(name, links);
       }
-      this.sql.dropLostWaits.run();
+      this.#dropLost();
     });
   }
 
@@ -293,8 +330,15 @@ export class Store {
       this.sql.retireBot.run(name);
       this.sql.retireGuest.run(name);
       this.sql.dropLinks.run(name);
-      this.sql.dropLostWaits.run();
+      this.#dropLost();
     });
+  }
+
+  // 바뀌거나 빠진 열쇠에 묶여 있던 것
+  #dropLost() {
+    this.sql.dropLostWaits.run();
+    this.sql.dropLostGrants.run();
+    this.sql.cleanAccesses.run(this.now());
   }
 
   links() {
@@ -328,6 +372,48 @@ export class Store {
 
   endWait({ id, endedAt, outcome, unread }) {
     this.sql.endWait.run(endedAt, outcome, unread, id);
+  }
+
+  // 클라이언트 등록에 서명하는 값. 처음에 한 번 만든다.
+  oauthSecret() {
+    if (!this.sql.oauthSecret.get()) this.sql.newOauthSecret.run(randomBytes(32));
+    return this.sql.oauthSecret.get().secret;
+  }
+
+  grants() {
+    return new Map(this.sql.grants.all(this.now()).map(({ bot, createdAt }) => [bot, createdAt]));
+  }
+
+  grantByRefresh(hash) {
+    return this.sql.grantByRefresh.get(hash, this.now());
+  }
+
+  grantByAccess(hash) {
+    return this.sql.grantByAccess.get(hash, this.now());
+  }
+
+  // 새로 이으면 그 봇의 앞선 연결은 끊긴다.
+  saveGrant({ name, keyHash }, { client, refreshHash, until }, access) {
+    this.#together(() => {
+      this.sql.dropAccesses.run(name);
+      this.sql.saveGrant.run(name, keyHash, client, refreshHash, until, this.now());
+      this.sql.addAccess.run(access.hash, name, access.until);
+    });
+  }
+
+  extendGrant(name, until, access) {
+    this.#together(() => {
+      this.sql.extendGrant.run(until, name);
+      this.sql.addAccess.run(access.hash, name, access.until);
+      this.sql.trimAccesses.run(name);
+    });
+  }
+
+  dropGrant(name) {
+    this.#together(() => {
+      this.sql.dropGrant.run(name);
+      this.sql.dropAccesses.run(name);
+    });
   }
 
   // 재설정 숫자가 커졌을 때만 패스키와 로그인을 지운다. 작아진 것은 예전 설정으로 배포한 것이라 숫자만 따라간다.
@@ -397,7 +483,8 @@ export class Store {
     const now = this.now();
     this.sql.clean.run(now - this.config.keepReadDays * DAY, now - this.config.keepUnreadDays * DAY);
     this.sql.cleanWaits.run(now - KEEP_WAIT);
-    this.sql.dropLostWaits.run(); // 이전 이미지로 되돌린 사이에 열쇠가 바뀐 것
+    this.sql.cleanGrants.run(now);
+    this.#dropLost(); // 이전 이미지로 되돌린 사이에 열쇠가 바뀐 것
   }
 
   ping() {
