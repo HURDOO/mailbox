@@ -113,6 +113,21 @@ test("읽음 확인: 읽지 않고 처리한 말은 봄 시각을 지어내지 �
   assert.ok(message.readAt);
 });
 
+test("읽음 확인: 봄을 적지 못해도 글은 나가고, 다음에 읽을 때 적는다", async (t) => {
+  const { app, call, keys, logs, naru, muse } = await start(t);
+  await naru.send("muse", "비밀글");
+  app.store.db.exec("PRAGMA query_only = ON");
+  const { status, body } = await muse.read();
+  assert.deepEqual([status, body.messages[0].text], [200, "비밀글"]);
+  assert.match(await tool(call, keys.muse, "read_messages"), /비밀글/);
+  assert.deepEqual(stateOf((await sentOf(naru))[0]), [false, false]);
+  assert.equal(logs.filter((line) => / error seen ERR_SQLITE_ERROR$/.test(line)).length, 2, "한 번에 한 줄");
+  for (const secret of ["비밀글", ...Object.values(keys)]) assert.ok(!logs.join().includes(secret));
+  app.store.db.exec("PRAGMA query_only = OFF");
+  await muse.read();
+  assert.deepEqual(stateOf((await sentOf(naru))[0]), [true, false]);
+});
+
 test("읽음 확인: 최근에 보낸 10개만, 내가 보낸 것만", async (t) => {
   const { naru, muse, pickle } = await start(t);
   const ids = [];

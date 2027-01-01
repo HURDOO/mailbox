@@ -195,9 +195,14 @@ export function createApp(config, { now = Date.now, log = console.log, google, m
 
     read(bot) {
       const { messages, upTo, more, fresh } = store.unread(bot.name);
+      // 적지 못해도 글은 내보낸다. 다음에 읽을 때 다시 적어 본다.
       if (fresh) {
-        store.see(bot.name, upTo);
-        changed(); // 화면에만 알린다. 보낸 봇은 깨우지 않는다.
+        try {
+          store.see(bot.name, upTo);
+          changed(); // 화면에만 알린다. 보낸 봇은 깨우지 않는다.
+        } catch (error) {
+          log(`${new Date(now()).toISOString()} error seen ${error.code ?? error.name}`);
+        }
       }
       mailer.read(bot, upTo, more);
       return { messages };

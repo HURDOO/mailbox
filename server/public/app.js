@@ -320,6 +320,7 @@ $("older").addEventListener("click", async () => {
     addMessages(messages, "prepend");
     $("older").hidden = !more;
     box.scrollTop = box.scrollHeight - fromBottom;
+    poll(); // 붙들고 있던 요청은 더한 말의 상태를 모르므로 새로 묻는다
   } catch (error) {
     if (error instanceof SignedOut) showLogin();
     else $("offline").hidden = false;
