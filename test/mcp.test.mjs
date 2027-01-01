@@ -84,7 +84,8 @@ test("MCP: 열쇠가 없거나 틀리면 401, 실패는 /api/와 함께 센다",
     assert.match(result.headers["www-authenticate"], key ? /^Bearer$/ : /^Bearer resource_metadata="[^"]+"$/);
   }
   assert.equal((await call("POST", `/mcp?key=${keys.naru}`, { body: {} })).status, 401);
-  for (let i = 0; i < 26; i += 1) assert.equal((await call("GET", "/api/me", { key: "wrong" })).status, 401);
+  // 여기까지 센 것은 틀린 열쇠 둘이다. 헤더 없이 온 둘은 세지 않는다.
+  for (let i = 0; i < 28; i += 1) assert.equal((await call("GET", "/api/me", { key: "wrong" })).status, 401);
   assert.equal((await wrong("wrong")).status, 429);
   assert.equal((await wrong(keys.naru)).status, 200, "올바른 열쇠는 통한다");
   clock.offset += 61_000;

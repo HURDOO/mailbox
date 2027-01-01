@@ -7,7 +7,7 @@ import { isIPv6 } from "node:net";
 const MINUTE = 60_000;
 const DAY = 24 * 60 * MINUTE;
 const REQUEST_MS = 10 * MINUTE; // 승인을 기다리는 시간
-const CODE_MS = 2 * MINUTE;
+const APPROVED_MS = 2 * MINUTE; // owner가 답한 뒤 코드를 받아 바꿀 때까지. 물어봐도 늘어나지 않는다.
 // Gemini가 만료된 토큰의 401에서 스스로 회복하지 못했다는 기록이 있어 길게 둔다. 끊으면 바로 통하지 않는다.
 const ACCESS_MS = 30 * DAY;
 const REFRESH_MS = 90 * DAY; // 갱신할 때마다 다시 늘어난다
@@ -33,6 +33,7 @@ function isGoogle(uri) {
 
 // IPv6는 한 집이 /64를 통째로 쓰므로 앞의 네 마디로 센다.
 export function placeOf(address) {
+  address = address.replace(/^::ffff:(?=\d+\.)/i, ""); // IPv6 꼴로 적힌 IPv4
   if (!isIPv6(address)) return address;
   const [head, tail] = address.split("::").map((part) => (part ? part.split(":") : []));
   const groups = tail ? [...head, ...Array(Math.max(0, 8 - head.length - tail.length)).fill("0"), ...tail] : head;
@@ -177,7 +178,7 @@ export class OAuth {
     const secret = newSecret();
     this.#requests.set(sha256(secret).toString("hex"), {
       client: client.id, redirectUri, clientState, challenge, place, number,
-      state: "waiting", expires: this.now() + REQUEST_MS, bot: null, codeHash: null, codeUntil: 0, held: new Set(),
+      state: "waiting", expires: this.now() + REQUEST_MS, bot: null, codeHash: null, held: new Set(),
     });
     return { secret, number };
   }
@@ -187,11 +188,23 @@ export class OAuth {
   }
 
   // owner의 답. bot이 null이면 거절이다. 없는 번호면 null
+  // 마지막 기한을 여기서 정한다. 승인만 받아 두고 나중에 쓰는 일이 없게, 같은 봇의 앞선 승인은 버린다.
   decide(number, bot) {
     const request = this.#waiting().find((each) => each.number === number);
     if (!request) return null;
-    Object.assign(request, { state: bot ? "approved" : "denied", bot, expires: Math.max(request.expires, this.now() + CODE_MS) });
+    if (bot) this.#forget(bot.name);
+    Object.assign(request, { state: bot ? "approved" : "denied", bot, expires: this.now() + APPROVED_MS });
     return request;
+  }
+
+  #forget(name) {
+    for (const [key, { bot }] of this.#requests) if (bot?.name === name) this.#requests.delete(key);
+  }
+
+  // 이어진 것과, 승인했지만 아직 토큰으로 바꾸지 않은 것을 함께 끊는다.
+  disconnect(name) {
+    this.#forget(name);
+    this.store.dropGrant(name);
   }
 
   // 비밀값을 가진 것은 그 요청을 연 페이지뿐이다.
@@ -205,8 +218,7 @@ export class OAuth {
     if (request.state === "waiting") return null;
     if (request.state === "denied" || !this.bots.isCurrent(request.bot)) return this.#back(request, { error: "access_denied" });
     const code = newSecret();
-    Object.assign(request, { codeHash: sha256(code), codeUntil: this.now() + CODE_MS });
-    request.expires = Math.max(request.expires, request.codeUntil);
+    request.codeHash = sha256(code);
     return this.#back(request, { code });
   }
 
@@ -250,9 +262,9 @@ export class OAuth {
     const [key, request] = [...this.#requests].find(([, { codeHash }]) => codeHash && same(codeHash, hash)) ?? [];
     if (!request) throw new OAuthError("invalid_grant");
     this.#requests.delete(key); // 맞든 틀리든 한 번 쓰면 없어진다
-    const { bot, codeUntil, redirectUri, challenge } = request;
+    const { bot, redirectUri, challenge } = request;
     const verifier = form.get("code_verifier") ?? "";
-    const valid = this.now() < codeUntil && request.client === client.id
+    const valid = request.client === client.id
       && (form.get("redirect_uri") ?? redirectUri) === redirectUri // OAuth 2.1에서는 보내지 않아도 된다. 보냈으면 같아야 한다.
       && /^[\w.~-]{43,128}$/.test(verifier) && same(sha256(verifier), Buffer.from(challenge, "base64url"))
       && this.bots.isCurrent(bot);

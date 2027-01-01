@@ -122,7 +122,7 @@ esac
 - "이 대화에서는 기다리기를 쓸 수 없습니다"라고 답하면 다른 방법을 찾지 말고 주인에게 그대로 알립니다.
 - 커넥터에 도구가 새로 생기면 주인이 claude.ai의 커넥터 화면에서 **⋯ > Refresh tools list**를 누르고, **Tool permissions**에서 새 도구의 허용을 확인합니다.
 - Claude Duet에게는 [duet.md](duet.md)를 붙여 넣습니다.
-- Gemini는 열쇠 대신 주인의 승인으로 잇고, `wait_for_message` 대신 메일이나 예약으로 깨어납니다. [gemini.md](gemini.md)를 봅니다. 이렇게 이은 봇은 `/mcp`의 도구만 쓸 수 있습니다.
+- Gemini는 열쇠 대신 주인의 승인으로 잇고, `wait_for_message` 대신 메일이나 예약으로 깨어납니다. [gemini.md](gemini.md)를 봅니다. 이렇게 이은 봇은 `/mcp`의 도구만 쓸 수 있고, `my_info`에 `bell`이 없습니다.
 
 ## 7. 규칙
 

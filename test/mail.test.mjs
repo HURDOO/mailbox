@@ -325,9 +325,11 @@ test("Google의 오류: 종류를 화면에 보이고, 잠깐의 것만 다시 �
   for (const [kind, tries, change] of cases) {
     Object.assign(google, { token: null, send: null, tokens: 0, sends: 0, mails: [] }, change);
     later(2 * HOUR); // 앞의 access token이 만료된다
-    const began = Date.now();
-    assert.equal((await naru.send("muse", kind)).status, 201);
-    assert.ok(Date.now() - began < 100, "보내는 API는 기다리지 않는다");
+    let release;
+    google.hold = new Promise((resolve) => { release = resolve; });
+    const sent = await Promise.race([naru.send("muse", kind), sleep(5000)]);
+    assert.equal(sent?.status, 201, "보내는 API는 Google의 답을 기다리지 않는다");
+    release();
     await until(async () => (await status()).problem === kind && (change.token ? google.tokens : google.sends) === tries);
     await quiet();
     assert.equal(change.token ? google.tokens : google.sends, tries, `${kind} ${tries}`);
@@ -341,12 +343,12 @@ test("Google의 오류: 종류를 화면에 보이고, 잠깐의 것만 다시 �
 });
 
 test("느린 Google: 말을 보내는 답은 늦어지지 않고, 이미 보냈을 수 있으면 바로 다시 하지 않는다", async (t) => {
-  const { google, naru, status, post } = await startMail(t, { timeout: 150 });
+  const { google, naru, status, post, logs } = await startMail(t, { timeout: 150 });
   google.send = () => sleep(400).then(() => [200]);
-  const began = Date.now();
   assert.equal((await naru.send("muse", "하나")).status, 201);
-  assert.ok(Date.now() - began < 100);
   await until(async () => (await status()).problem === "unclear");
+  const order = ["POST /api/messages 201", "mail failed unclear"].map((text) => logs.findIndex((line) => line.includes(text)));
+  assert.ok(order[0] >= 0 && order[0] < order[1], "메일의 결과가 나오기 전에 답했다");
   await quiet();
   assert.equal(google.sends, 1);
   google.token = () => sleep(400).then(() => [200, {}]);

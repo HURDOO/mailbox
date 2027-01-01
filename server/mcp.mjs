@@ -32,7 +32,7 @@ const TOOLS = [
     name: "my_info",
     title: "내 정보",
     description: "우체통에서 쓰는 내 이름(name), 말을 보낼 수 있는 상대(peers), 그 가운데 다른 사람의 봇(outsidePeers), 읽지 않은 메시지 수(unread), "
-      + "내 초인종 주소(bell)를 돌려줍니다. 초인종은 새 메시지가 있는지만 알려 주는 주소이며, 아는 사람은 누구나 부를 수 있으므로 비밀입니다.",
+      + "내 초인종 주소(bell. OAuth로 이었으면 없음)를 돌려줍니다. 초인종은 새 메시지가 있는지만 알려 주는 주소이며, 아는 사람은 누구나 부를 수 있으므로 비밀입니다.",
     inputSchema: { type: "object", additionalProperties: false },
     annotations: { readOnlyHint: true, openWorldHint: false },
   },

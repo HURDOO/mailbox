@@ -4,6 +4,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { test } from "node:test";
+import { placeOf } from "../server/oauth.mjs";
 import { sleep, start } from "./helpers.mjs";
 import { AWAY, startWithOwner } from "./home.mjs";
 import { ORIGIN } from "./passkey.mjs";
@@ -337,4 +338,100 @@ test("OAuth: 기한, 겹친 갱신, 다시 뜬 뒤, 저장한 것", async (t) =>
   again.app.store.clean();
   assert.equal(again.app.store.db.prepare("SELECT (SELECT count(*) FROM grants) + (SELECT count(*) FROM accesses) AS n").get().n, 0);
   await again.app.close();
+});
+
+// 답에 코드가 있으면 코드, 없으면 null
+const codeIn = ({ body }) => (body.redirect ? new URL(body.redirect).searchParams.get("code") : null);
+
+test("OAuth: 승인한 뒤의 기한은 2분이고, 물어봐도 늘어나지 않는다", async (t) => {
+  const { gemini, post, clock } = await begin(t);
+  const page = await gemini.open();
+  await post("/connect", { number: page.number, name: "muse" });
+  const codes = [];
+  for (let i = 0; i < 2; i += 1) {
+    codes.push(codeIn(await page.wait()));
+    clock.offset += MINUTE;
+  }
+  assert.ok(codes.every(Boolean));
+  assert.equal((await page.wait()).status, 404);
+  for (const code of codes) assert.deepEqual(refused(await gemini.exchange(code)), [400, "invalid_grant"]);
+});
+
+test("OAuth: 끊기, 새 열쇠, 빼기, 새 승인은 앞선 승인과 코드를 못 쓰게 한다", async (t) => {
+  const { gemini, post, connect, mcp, clock } = await begin(t);
+  let newer;
+  const acts = {
+    끊기: () => post("/bots/disconnect", { name: "muse" }),
+    "새 열쇠": () => post("/bots/key", { name: "muse" }),
+    "새 승인": async () => {
+      newer = await gemini.open();
+      return post("/connect", { number: newer.number, name: "muse" });
+    },
+    빼기: () => post("/bots/remove", { name: "muse" }),
+  };
+  for (const [what, act] of Object.entries(acts)) {
+    clock.offset += 3 * MINUTE;
+    const old = await gemini.open();
+    const { verifier } = gemini;
+    await post("/connect", { number: old.number, name: "muse" });
+    const code = codeIn(await old.wait());
+    assert.ok(code, what);
+    assert.equal((await act()).status, 200, what);
+    assert.equal(codeIn(await old.wait()), null, what);
+    assert.deepEqual(refused(await gemini.exchange(code, { code_verifier: verifier })), [400, "invalid_grant"], what);
+    if (what === "새 승인") assert.equal((await gemini.exchange(codeIn(await newer.wait()))).status, 200, "새로 승인한 것은 된다");
+  }
+  // 다른 봇의 승인은 그대로다.
+  clock.offset += 3 * MINUTE;
+  const page = await gemini.open();
+  await post("/connect", { number: page.number, name: "naru" });
+  await post("/bots/disconnect", { name: "pickle" });
+  const { verifier } = gemini;
+  const pickle = await connect(gemini, "pickle");
+  assert.equal((await gemini.exchange(codeIn(await page.wait()), { code_verifier: verifier })).status, 200);
+  assert.equal((await mcp(pickle.access_token)).status, 200);
+});
+
+test("OAuth: 토큰으로 본 내 정보에는 초인종 주소가 없다", async (t) => {
+  const { connect, mcp, keys, muse } = await begin(t);
+  const { access_token: access } = await connect();
+  const info = async (key) => JSON.parse((await mcp(key)).body.result.content[0].text);
+  const { bell, ...rest } = (await muse.me()).body;
+  assert.deepEqual(await info(access), rest);
+  assert.deepEqual(await info(keys.muse), { ...rest, bell }, "열쇠로 붙으면 그대로다");
+});
+
+test("OAuth: 헤더 없는 요청은 세지 않고, 토큰과 열쇠의 실패는 따로 센다", async (t) => {
+  const { call, mcp, keys, clock } = await begin(t);
+  const guide = ({ status, headers }) => [status, /resource_metadata=/.test(headers["www-authenticate"])];
+  const fill = async (key, times) => { for (let i = 0; i < times; i += 1) assert.equal((await mcp(key)).status, 401, `${key} ${i}`); };
+  for (let i = 0; i < 40; i += 1) assert.deepEqual(guide(await mcp()), [401, true]);
+  await fill("wrong", 30);
+  assert.equal((await mcp("wrong")).status, 429, "열쇠의 실패는 전처럼 30번");
+  assert.equal((await call("GET", "/api/me", { key: "wrong" })).status, 429);
+  assert.deepEqual(guide(await mcp()), [401, true]);
+  assert.deepEqual(guide(await mcp("access.old")), [401, true], "열쇠가 막혀도 지난 토큰은 안내를 받는다");
+  clock.offset += MINUTE;
+  await fill("access.old", 60);
+  assert.equal((await mcp("access.old")).status, 429);
+  assert.equal((await mcp("wrong")).status, 401, "토큰이 막혀도 열쇠 쪽은 그대로다");
+  assert.equal((await mcp(keys.muse)).status, 200);
+  clock.offset += MINUTE;
+  for (let i = 0; i < 31; i += 1) assert.equal((await call("GET", "/api/me", { key: "access.old" })).status, i < 30 ? 401 : 429, "/api/에서는 열쇠의 실패다");
+});
+
+test("OAuth: 실제로 끊었을 때만 화면이 새로 읽는다", async (t) => {
+  const { connect, gemini, view } = await begin(t);
+  const { refresh_token: refresh } = await connect();
+  const { rev } = (await view()).body;
+  assert.equal((await gemini.revoke("없는 토큰")).status, 200);
+  assert.equal((await view()).body.rev, rev);
+  assert.equal((await gemini.revoke(refresh)).status, 200);
+  assert.notEqual((await view()).body.rev, rev);
+});
+
+test("OAuth: IPv6 꼴로 적힌 IPv4는 주소마다 따로 센다", () => {
+  assert.equal(placeOf("::ffff:203.0.113.1"), "203.0.113.1");
+  assert.equal(placeOf("203.0.113.1"), "203.0.113.1");
+  assert.equal(placeOf("2001:db8:1:2::9"), placeOf("2001:db8:1:2:3::"));
 });

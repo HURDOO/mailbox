@@ -303,14 +303,14 @@ test("실제 프로세스: 재시작해도 남고, 꺼질 때 붙든 요청을 �
   await fetch(`${base}/api/messages`, { method: "POST", headers: headers(env.KEY_NARU), body: '{"to":"muse","text":"남아라"}' });
   const { bell } = await (await fetch(`${base}/api/me`, { headers: headers(env.KEY_NARU) })).json();
   const waits = [fetch(`${base}/api/messages?wait=25`, { headers: headers(env.KEY_NARU) }), fetch(`${base}${new URL(bell).pathname}?wait=25`)];
-  await sleep(300);
+  await sleep(1000); // 부하가 높아도 두 요청이 서버에 닿게
   const began = Date.now();
   first.kill("SIGTERM");
   const [read, ring] = await Promise.all(waits);
   assert.deepEqual(await read.json(), { messages: [] });
   assert.equal(ring.status, 204);
   assert.equal(await first.exited, 0);
-  assert.ok(Date.now() - began < 2000);
+  assert.ok(Date.now() - began < 10_000, "기다리던 25초를 채우지 않는다");
   assert.equal(statSync(path.join(dir, "mailbox.sqlite3")).mode & 0o077, 0);
 
   const second = await launch();

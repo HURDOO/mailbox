@@ -18,7 +18,7 @@ const MAX_TEXT = 8000;
 const MINUTE = 60_000;
 // 1분에 받는 수. 초인종은 있는 것끼리 따로 세어, 남이 틀린 주소를 두드려도 막히지 않는다.
 const LIMITS = { authFailure: 30, bellMiss: 60, bell: 60, passkeyStart: 30, passkeyFailure: 30, codeFailure: 30,
-  connectOpen: 10, connectMiss: 60, tokenFailure: 60 }; // connectOpen은 접속한 주소마다
+  connectOpen: 10, connectMiss: 60, tokenFailure: 60, accessFailure: 60 }; // connectOpen은 접속한 주소마다
 const MAX_HELD = 4; // 봇 하나가 읽기와 초인종에 각각 동시에 붙들 수 있는 수
 const MAX_VIEWERS = 8; // 동시에 열어 둘 수 있는 owner 화면 수
 const BELL_GAP = 10_000; // 초인종을 다시 누르러 오는 사이. 이 동안은 계속 기다리는 것으로 본다.
@@ -69,13 +69,10 @@ export function createApp(config, { now = Date.now, log = console.log, google, m
   const bearerOf = (req) => /^Bearer ([\x21-\x7e]+)$/i.exec(req.headers.authorization ?? "")?.[1];
 
   // 봇의 열쇠는 어디서나, OAuth의 토큰은 /mcp에서만 통한다. /mcp만 byToken을 준다.
-  function authenticate(req, context, byToken = () => null, denied = unauthorized) {
+  function authenticate(req, context, byToken = () => null, failed = keyFailed) {
     const key = bearerOf(req);
     const bot = key && (bots.byKey(key) ?? byToken(key));
-    if (!bot) {
-      limit("authFailure", LIMITS.authFailure);
-      throw denied(req);
-    }
+    if (!bot) throw failed(req);
     context.bot = bot.name;
     visit(bot);
     changed();
@@ -83,6 +80,19 @@ export function createApp(config, { now = Date.now, log = console.log, google, m
   }
 
   const unauthorized = () => new HttpError(401, "unauthorized", {}, { "www-authenticate": "Bearer" });
+
+  function keyFailed() {
+    limit("authFailure", LIMITS.authFailure);
+    return unauthorized();
+  }
+
+  // 헤더 없이 온 것은 무엇을 대 본 것이 아니라 안내를 받으러 온 것이라 세지 않는다.
+  // 토큰은 열쇠와 따로 세어, 남이 틀린 열쇠를 쏟아부어도 만료된 토큰이 안내를 받게 한다.
+  function mcpFailed(req) {
+    if (oauth.isAccess(bearerOf(req) ?? "")) limit("accessFailure", LIMITS.accessFailure);
+    else if (req.headers.authorization !== undefined) return keyFailed();
+    return mcpUnauthorized(req);
+  }
 
   // OAuth를 쓰라는 말은 헤더 없이 왔거나 우리 토큰을 가져온 쪽에만 한다.
   // 틀린 열쇠를 헤더로 가져온 기존 커넥터는 전과 똑같은 답을 받아, OAuth를 하려 들지 않는다.
@@ -239,8 +249,13 @@ export function createApp(config, { now = Date.now, log = console.log, google, m
     return wait;
   }
 
-  const serve = (bot) => ({
-    useTool: (action, input) => useTool(bot, action, input),
+  const serve = (bot, connected) => ({
+    useTool(action, input) {
+      const result = useTool(bot, action, input);
+      // 초인종 주소는 봇의 열쇠에서 나와 연결을 끊어도 통하므로, OAuth로 이은 쪽에는 주지 않는다.
+      if (connected && action === "me") delete result.value.bell;
+      return result;
+    },
     startWait() {
       const result = waits.start(bot);
       showWait(bot, result.wait);
@@ -253,11 +268,11 @@ export function createApp(config, { now = Date.now, log = console.log, google, m
   async function mcp({ req, context }) {
     const { origin } = req.headers;
     if (origin !== undefined && !origins.has(origin)) throw new HttpError(403, "forbidden_origin");
-    // Gemini가 헤더 없는 HEAD로 401을 확인한다는 기록이 있다. 열쇠를 대 보는 것이 아니므로 실패로 세지 않는다.
+    // Gemini가 헤더 없는 HEAD로 401을 확인한다는 기록이 있다.
     if (req.method === "HEAD" && req.headers.authorization === undefined) throw mcpUnauthorized(req);
     if (req.method !== "POST") throw new HttpError(405, "method_not_allowed", {}, { allow: "POST" });
     const byToken = (token) => oauth.byAccess(token);
-    const bot = authenticate(req, context, byToken, mcpUnauthorized);
+    const bot = authenticate(req, context, byToken, mcpFailed);
     let body;
     try {
       body = await readBody(req, MAX_MCP_BODY);
@@ -267,8 +282,9 @@ export function createApp(config, { now = Date.now, log = console.log, google, m
     }
     stillCurrent(bot);
     const key = bearerOf(req);
-    if (oauth.isAccess(key) && !bots.byKey(key) && !byToken(key)) throw mcpUnauthorized(req); // 본문을 받는 사이에 끊겼다
-    return answerMcp(req.headers, body, serve(bot));
+    const connected = !bots.byKey(key);
+    if (connected && !byToken(key)) throw mcpUnauthorized(req); // 본문을 받는 사이에 끊겼다
+    return answerMcp(req.headers, body, serve(bot, connected));
   }
 
   const CONNECT_PROBLEMS = {
@@ -340,8 +356,11 @@ export function createApp(config, { now = Date.now, log = console.log, google, m
     },
 
     "POST /oauth/revoke": async ({ req, context }) => {
-      context.bot = await grantWith(req, (form, header) => oauth.revoke(form, header)) ?? "-";
-      changed();
+      const name = await grantWith(req, (form, header) => oauth.revoke(form, header));
+      if (name) {
+        context.bot = name;
+        changed();
+      }
       return [200, {}];
     },
 
@@ -468,7 +487,7 @@ export function createApp(config, { now = Date.now, log = console.log, google, m
 
   function disconnect({ name }) {
     if (!bots.has(name)) throw new HttpError(404, "unknown_bot");
-    store.dropGrant(name);
+    oauth.disconnect(name);
     changed();
     return [200, { ok: true }];
   }

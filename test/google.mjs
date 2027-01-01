@@ -7,10 +7,11 @@ export const GMAIL_SEND = packSetting(SETTING);
 
 // 가짜 Google. token과 send에 함수를 넣으면 그 답을 대신 보낸다. 함수가 null을 돌려주면 연결을 끊는다.
 export async function startGoogle(t) {
-  const google = { mails: [], tokens: 0, sends: 0, token: null, send: null };
+  const google = { mails: [], tokens: 0, sends: 0, token: null, send: null, hold: null }; // hold가 풀릴 때까지 답하지 않는다
   const server = createServer(async (req, res) => {
     const body = Buffer.concat(await req.toArray()).toString();
     const kind = req.url === "/token" ? "token" : "send";
+    await google.hold;
     let answer;
     if (kind === "token") {
       google.tokens += 1;
