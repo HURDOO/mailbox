@@ -9,6 +9,7 @@ const USAGE = `사용법:
   mailbox check                      읽지 않은 말이 있으면 0, 없거나 닿지 않으면 1
   mailbox read                       읽지 않은 말을 JSON으로 출력
   mailbox ack <id...>                읽음 처리
+  mailbox sent                       최근에 보낸 말을 상대가 봤는지(seenAt), 처리했는지(ackedAt) JSON으로 출력
   mailbox send <봇> --file <파일> [--reply-to <id>]
                                      보내기 (--reply-to는 받은 메시지에 답할 때)
   mailbox wait <초>                  새 말이 오면 바로 0, 그때까지 없으면 1. 아무것도 출력하지 않음
@@ -90,6 +91,12 @@ const commands = {
   async ack(...ids) {
     if (!ids.length) throw new Failure(USAGE);
     print(await call("POST", "/api/messages/ack", { ids }));
+  },
+
+  async sent() {
+    const { sent } = await call("GET", "/api/me");
+    if (!sent) throw new Failure("이 우체통은 아직 보낸 말의 상태를 알려 주지 않습니다.");
+    print({ sent });
   },
 
   // 초인종을 이어서 붙든다. 잠깐 끊긴 것은 시간이 다 될 때까지 다시 해 본다. 초인종 주소는 어디에도 출력하지 않는다.

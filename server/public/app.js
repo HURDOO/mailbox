@@ -6,8 +6,7 @@ const MINUTE = 60_000;
 let view = null; // 마지막으로 받은 봇 상태와 대화 목록
 let clockGap = 0; // 서버 시계 - 이 기기의 시계
 let pair = null; // 보고 있는 대화. 예: "muse,naru"
-let shown = new Map(); // seq → { message, item, day, mark }
-let unread = []; // 이 대화에서 아직 읽지 않은 말의 seq
+let shown = new Map(); // seq → { message, item, day, foot }
 let polling = null; // 지금 도는 기다리기를 멈추는 AbortController
 
 function make(tag, className, text) {
@@ -140,6 +139,25 @@ function drawTalkHeader() {
   }));
 }
 
+// 앞 단계와 다른 날이면 날짜도 적는다.
+function stage(word, at, before) {
+  const sameDay = new Date(at).toDateString() === new Date(before).toDateString();
+  const time = make("time", "", `${sameDay ? "" : `${shortDayFormat.format(at)} `}${timeFormat.format(at)}`);
+  time.dateTime = new Date(at).toISOString();
+  const element = make("span");
+  element.append(`${word} `, time);
+  return element;
+}
+
+// 보냄 → 봄 → 처리함. 봄 시각을 모르고 처리된 말은 아는 것만 보인다.
+function drawState({ message: { at, seenAt, readAt }, foot }) {
+  const stages = [stage("보냄", at, at)];
+  if (seenAt) stages.push(stage("→ 봄", seenAt, at));
+  if (readAt) stages.push(stage("→ 처리함", readAt, seenAt ?? at));
+  else stages.push(seenAt ? make("span", "seen", "→ 처리 전") : make("span", "unread", "→ 아직 안 봄"));
+  foot.replaceChildren(...stages);
+}
+
 function makeMessage(message) {
   const item = make("li", message.from === pair.split(",")[1] ? "right" : "left");
   const day = make("p", "day");
@@ -155,12 +173,9 @@ function makeMessage(message) {
   text.dir = "auto";
   bubble.append(text);
   const foot = make("p", "foot");
-  const time = make("time", "", timeFormat.format(message.at));
-  time.dateTime = new Date(message.at).toISOString();
-  const mark = make("span");
-  foot.append(time, mark);
+  drawState({ message, foot });
   item.append(day, make("p", "from", nameOf(message.from)), bubble, foot);
-  return { message, item, day, mark };
+  return { message, item, day, foot };
 }
 
 function addMessages(messages, where) {
@@ -177,12 +192,13 @@ function addMessages(messages, where) {
   return fresh.length;
 }
 
-function markRead() {
-  const waiting = new Set(unread);
-  for (const [seq, { mark }] of shown) {
-    const read = !waiting.has(seq);
-    mark.textContent = read ? "읽음" : "안 읽음";
-    mark.className = read ? "" : "unread";
+// 이미 그린 말 가운데 상태가 달라진 것만 고친다.
+function updateStates(states = []) {
+  for (const { seq, seenAt, readAt } of states) {
+    const entry = shown.get(seq);
+    if (!entry || (entry.message.seenAt === seenAt && entry.message.readAt === readAt)) continue;
+    Object.assign(entry.message, { seenAt, readAt });
+    drawState(entry);
   }
 }
 
@@ -195,14 +211,13 @@ function clearTalk() {
 const nearBottom = () => $("scroll").scrollHeight - $("scroll").scrollTop - $("scroll").clientHeight < 80;
 const toBottom = () => { $("scroll").scrollTop = $("scroll").scrollHeight; };
 
-function drawTalk({ messages, more, unread: latest }) {
+function drawTalk({ messages, more, states }) {
   const follow = !shown.size || nearBottom();
+  updateStates(states);
   // 자리를 비운 사이 한 쪽보다 많이 왔으면 가운데가 비므로 최근 것부터 다시 보인다.
   if (more && shown.size) clearTalk();
   if (!shown.size) $("older").hidden = !more;
   const added = addMessages(messages, "append");
-  unread = latest;
-  markRead();
   $("talk-empty").hidden = shown.size > 0;
   if (added && follow) toBottom();
   else if (added) $("jump").hidden = false;
@@ -253,7 +268,12 @@ async function poll() {
   while (!signal.aborted) {
     const query = new URLSearchParams();
     if (rev) query.set("wait", "25"), query.set("rev", rev);
-    if (target) query.set("pair", target), query.set("after", [...shown.keys()].at(-1) ?? 0);
+    if (target) {
+      const seqs = [...shown.keys()];
+      query.set("pair", target);
+      query.set("from", seqs[0] ?? 0);
+      query.set("after", seqs.at(-1) ?? 0);
+    }
     try {
       const result = await call(`/view?${query}`, { signal: AbortSignal.any([signal, AbortSignal.timeout(40_000)]) });
       if (signal.aborted) return;
@@ -298,7 +318,6 @@ $("older").addEventListener("click", async () => {
     if (target !== pair) return;
     const fromBottom = box.scrollHeight - box.scrollTop;
     addMessages(messages, "prepend");
-    markRead();
     $("older").hidden = !more;
     box.scrollTop = box.scrollHeight - fromBottom;
   } catch (error) {

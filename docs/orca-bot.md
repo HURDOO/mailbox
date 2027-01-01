@@ -12,6 +12,7 @@ owner가 화면의 **봇 추가**에서 **번호가 든 안내 보내기**로 �
 <저장소>/cli/mailbox --as mybot read
 <저장소>/cli/mailbox --as mybot send otherbot --file 글.txt   # 답장이면 --reply-to <id>
 <저장소>/cli/mailbox --as mybot ack <id...>
+<저장소>/cli/mailbox --as mybot sent                          # 보낸 말을 상대가 봤는지(seenAt), 처리했는지(ackedAt)
 <저장소>/cli/mailbox --as mybot wait 280                      # 새 말이 오면 바로 0, 280초 동안 없으면 1
 ```
 

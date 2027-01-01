@@ -27,6 +27,7 @@ export class Store {
         client_id TEXT,
         created_at INTEGER NOT NULL,
         read_at INTEGER,
+        seen_at INTEGER,
         UNIQUE (sender, client_id)
       ) STRICT;
       CREATE INDEX IF NOT EXISTS messages_unread ON messages (recipient, seq) WHERE read_at IS NULL;
@@ -102,10 +103,10 @@ export class Store {
         created_at INTEGER NOT NULL
       ) STRICT;
     `);
-    // 메일 기능 전에 만든 표에는 열을 더한다. 이전 이미지는 이 열을 모르고, 그대로 남겨 둔다.
-    const columns = this.db.prepare("PRAGMA table_info(bots)").all().map(({ name }) => name);
-    for (const column of ["mail_to", "mail_state"]) {
-      if (!columns.includes(column)) this.db.exec(`ALTER TABLE bots ADD COLUMN ${column} TEXT`);
+    // 그 기능 전에 만든 표에는 열을 더한다. 이전 이미지는 이 열을 모르고, 그대로 남겨 둔다.
+    for (const [table, column, type] of [["bots", "mail_to", "TEXT"], ["bots", "mail_state", "TEXT"], ["messages", "seen_at", "INTEGER"]]) {
+      const columns = this.db.prepare(`PRAGMA table_info(${table})`).all();
+      if (!columns.some(({ name }) => name === column)) this.db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${type}`);
     }
     // 이전 이미지로 되돌린 사이에 같은 이름으로 다시 추가했어도 여전히 다른 사람의 봇이다. 새 열쇠만 옮겨 온다.
     this.#together(() => this.db.exec(`
@@ -134,6 +135,9 @@ export class Store {
       insert: sql(`INSERT INTO messages (id, sender, recipient, text, reply_to, client_id, created_at)
         VALUES (?, ?, ?, ?, ?, ?, ?)`),
       ack: sql("UPDATE messages SET read_at = coalesce(read_at, ?) WHERE id = ? AND recipient = ?"),
+      see: sql("UPDATE messages SET seen_at = ? WHERE recipient = ? AND seq <= ? AND read_at IS NULL AND seen_at IS NULL"),
+      sent: sql(`SELECT seq, id, recipient, created_at, seen_at, read_at FROM messages
+        WHERE sender = ? AND recipient = ? ORDER BY seq DESC LIMIT ?`),
       clean: sql("DELETE FROM messages WHERE read_at < ? OR (read_at IS NULL AND created_at < ?)"),
       visits: sql("SELECT * FROM visits"),
       saveVisit: sql("INSERT OR REPLACE INTO visits (bot, seen_at, bell_at) VALUES (?, ?, ?)"),
@@ -190,7 +194,9 @@ export class Store {
       latest: sql(`SELECT sender, substr(text, 1, 100) AS text, created_at FROM messages WHERE seq = ?`),
       directions: sql("SELECT sender, recipient, max(seq) AS seq FROM messages GROUP BY sender, recipient"),
       unreadBetween: sql("SELECT seq FROM messages WHERE recipient = ? AND sender = ? AND read_at IS NULL"),
-      page: sql(`SELECT m.seq, m.sender, m.text, m.created_at, m.reply_to,
+      states: sql(`SELECT seq, seen_at AS seenAt, read_at AS readAt FROM messages
+        WHERE ((sender = ?1 AND recipient = ?2) OR (sender = ?2 AND recipient = ?1)) AND seq BETWEEN ?3 AND ?4`),
+      page: sql(`SELECT m.seq, m.sender, m.text, m.created_at, m.seen_at, m.read_at, m.reply_to,
           r.sender AS reply_sender, substr(r.text, 1, 100) AS reply_text
         FROM (${oneWay} UNION ALL ${oneWay}) AS m LEFT JOIN messages AS r ON r.id = m.reply_to
         ORDER BY m.seq DESC LIMIT ?`),
@@ -224,7 +230,7 @@ export class Store {
     return row ? row.created_at + window : 0;
   }
 
-  // 오래된 것부터 20개. more면 뒤에 더 있고, upTo는 돌려준 마지막 말의 seq다.
+  // 오래된 것부터 20개. more면 뒤에 더 있고, upTo는 돌려준 마지막 말의 seq, fresh면 처음 나가는 말이 있다.
   unread(bot) {
     const rows = this.sql.unread.all(bot);
     const more = rows.length > 20;
@@ -232,6 +238,7 @@ export class Store {
     return {
       more,
       upTo: rows.at(-1)?.seq ?? 0,
+      fresh: rows.some((row) => row.seen_at === null),
       messages: rows.map((row) => ({
         id: row.id,
         from: row.sender,
@@ -241,6 +248,21 @@ export class Store {
         outside: Boolean(row.outside), // 다른 사람의 봇이 쓴 말. 보낸 쪽이 적은 것이 아니라 열쇠로 정한다.
       })),
     };
+  }
+
+  // 글이 봇에게 처음 나간 시각. 이미 적힌 것은 바꾸지 않는다.
+  see(bot, upTo) {
+    this.sql.see.run(this.now(), bot, upTo);
+  }
+
+  // peers에게 보낸 말의 상태를 최근 것부터. 다른 상대에게 보낸 말은 수로도 드러나지 않게 처음부터 세지 않는다.
+  sent(bot, peers, max) {
+    const time = (at) => (at === null ? null : new Date(at).toISOString());
+    return peers.flatMap((peer) => this.sql.sent.all(bot, peer, max))
+      .sort((a, b) => b.seq - a.seq).slice(0, max)
+      .map((row) => ({
+        id: row.id, to: row.recipient, createdAt: time(row.created_at), seenAt: time(row.seen_at), ackedAt: time(row.read_at),
+      }));
   }
 
   hasUnread(bot, after) {
@@ -442,7 +464,7 @@ export class Store {
     this.sql.setCounter.run(counter, id);
   }
 
-  // 아래 셋은 owner의 화면이 쓴다. 읽기만 하고 읽음 상태는 바꾸지 않는다.
+  // 아래 넷은 owner의 화면이 쓴다. 읽기만 하고 읽음 상태는 바꾸지 않는다.
 
   // 말이 오간 적 있는 두 봇의 목록. 최근에 말한 순서.
   pairs() {
@@ -462,6 +484,11 @@ export class Store {
     return [...this.sql.unreadBetween.all(a, b), ...this.sql.unreadBetween.all(b, a)].map(({ seq }) => seq);
   }
 
+  // 이미 그린 말(from부터 to까지)의 상태
+  states([a, b], from, to) {
+    return this.sql.states.all(a, b, from, to);
+  }
+
   // after와 before 사이에서 가장 최근 것들. 오래된 것부터 돌려준다.
   page([a, b], { after = 0, before = Number.MAX_SAFE_INTEGER } = {}, size = 30) {
     const range = [after, before, size + 1];
@@ -473,6 +500,8 @@ export class Store {
         from: row.sender,
         text: row.text,
         at: row.created_at,
+        seenAt: row.seen_at,
+        readAt: row.read_at,
         // 원래 말이 이미 지워졌으면 from과 text가 null이다.
         ...(row.reply_to && { reply: { from: row.reply_sender, text: row.reply_text } }),
       })),

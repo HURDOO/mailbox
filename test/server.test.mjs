@@ -30,7 +30,7 @@ test("내 정보", async (t) => {
   const { naru, muse } = await start(t, { env: { APP_BASE_URL: "https://mailbox.example/" } });
   await naru.send("muse", "하나");
   const { body } = await muse.me();
-  assert.deepEqual({ ...body, bell: null }, { name: "muse", peers: ["naru", "pickle"], outsidePeers: [], unread: 1, bell: null });
+  assert.deepEqual({ ...body, bell: null }, { name: "muse", peers: ["naru", "pickle"], outsidePeers: [], unread: 1, bell: null, sent: [] });
   assert.match(body.bell, /^https:\/\/mailbox\.example\/bell\/[\w-]{32}$/);
   assert.notEqual(body.bell, (await naru.me()).body.bell);
   assert.ok(!body.bell.includes(muse.key));

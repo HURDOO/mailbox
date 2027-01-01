@@ -20,6 +20,7 @@ const MINUTE = 60_000;
 const LIMITS = { authFailure: 30, bellMiss: 60, bell: 60, passkeyStart: 30, passkeyFailure: 30, codeFailure: 30,
   connectOpen: 10, connectMiss: 60, tokenFailure: 60, accessFailure: 60 }; // connectOpen은 접속한 주소마다
 const MAX_HELD = 4; // 봇 하나가 읽기와 초인종에 각각 동시에 붙들 수 있는 수
+const MAX_SENT = 10; // 내 정보에 상태를 보일 보낸 말의 수. 여러 상대에게 한 번씩 보낸 것까지 담기고, 2KB를 넘지 않는다.
 const MAX_VIEWERS = 8; // 동시에 열어 둘 수 있는 owner 화면 수
 const BELL_GAP = 10_000; // 초인종을 다시 누르러 오는 사이. 이 동안은 계속 기다리는 것으로 본다.
 const SAVE_VISITS_EVERY = 5 * MINUTE; // SD 카드에 너무 자주 쓰지 않는다.
@@ -188,11 +189,16 @@ export function createApp(config, { now = Date.now, log = console.log, google, m
         outsidePeers: peers.filter(({ person }) => person !== bot.person).map(({ name }) => name), // 다른 사람의 봇
         unread: store.unreadCount(bot.name),
         bell: `${config.baseUrl}/bell/${bot.bellId}`,
+        sent: store.sent(bot.name, peers.map(({ name }) => name), MAX_SENT),
       };
     },
 
     read(bot) {
-      const { messages, upTo, more } = store.unread(bot.name);
+      const { messages, upTo, more, fresh } = store.unread(bot.name);
+      if (fresh) {
+        store.see(bot.name, upTo);
+        changed(); // 화면에만 알린다. 보낸 봇은 깨우지 않는다.
+      }
       mailer.read(bot, upTo, more);
       return { messages };
     },
@@ -558,6 +564,7 @@ export function createApp(config, { now = Date.now, log = console.log, google, m
       const seconds = waitSeconds(query);
       const pair = readPair(query);
       const after = readSeq(query, "after", 0);
+      const from = readSeq(query, "from", after); // 화면에 그려 둔 첫 말
       if (seconds && query.get("rev") === `${boot}.${changes}` && !closing) {
         await hold(viewers, MAX_VIEWERS, seconds, res);
         if (res.destroyed) return null;
@@ -582,7 +589,8 @@ export function createApp(config, { now = Date.now, log = console.log, google, m
         }),
         names: bots.names(), // 뺀 봇의 이름도 들어 있다
         pairs: store.pairs(),
-        ...(pair && { ...store.page(pair, { after }), unread: store.unreadBetween(pair) }),
+        // unread는 이 이미지로 바뀔 때 이미 열려 있던 화면이 쓴다.
+        ...(pair && { ...store.page(pair, { after }), states: store.states(pair, from, after), unread: store.unreadBetween(pair) }),
       }];
     },
 

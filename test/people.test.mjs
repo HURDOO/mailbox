@@ -69,7 +69,7 @@ test("다른 사람의 봇: 이어 준 봇하고만 서로 보이고 말이 오�
   const { naru, muse, addGuest } = await startPeople(t);
   const guest = await addGuest("guest");
   const { bell, ...mine } = (await guest.me()).body;
-  assert.deepEqual(mine, { name: "guest", peers: ["naru"], outsidePeers: ["naru"], unread: 0 });
+  assert.deepEqual(mine, { name: "guest", peers: ["naru"], outsidePeers: ["naru"], unread: 0, sent: [] });
   assert.ok(bell);
   const info = (await naru.me()).body;
   assert.deepEqual([info.peers, info.outsidePeers], [["muse", "pickle", "guest"], ["guest"]]);
@@ -243,7 +243,7 @@ test("이전 이미지로 되돌리면 다른 사람의 봇은 없는 봇이고,
 
   const again = await start(t, { dataDir, env: { APP_BASE_URL: ORIGIN } });
   const back = botWith(again.call, guest.key);
-  assert.deepEqual((await back.me()).body, { name: "guest", peers: ["naru"], outsidePeers: ["naru"], unread: 1, bell });
+  assert.deepEqual((await back.me()).body, { name: "guest", peers: ["naru"], outsidePeers: ["naru"], unread: 1, bell, sent: [] });
   assert.equal((await back.read())[0].text, "기다리는 말");
   assert.equal((await botWith(again.call, first.keys.muse).getWait(taskId)).status, "working", "기존 봇의 기다리던 작업은 이어진다");
   const { status, text: key } = await again.call("POST", "/claim", { body: { code: pending } });

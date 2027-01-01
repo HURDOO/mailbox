@@ -101,8 +101,11 @@ time, dd { font-variant-numeric: tabular-nums; }
 .text { white-space: pre-wrap; }
 blockquote { border-left: 3px solid var(--quiet); padding-left: 9px; margin: 2px 0 8px; color: var(--quiet); font-size: .8125rem; }
 blockquote p { overflow: hidden; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
-.foot { display: flex; gap: 8px; font-size: .75rem; color: var(--quiet); margin: 3px 4px 0; }
+.foot { display: flex; flex-wrap: wrap; gap: 0 5px; font-size: .75rem; color: var(--quiet); margin: 3px 4px 0; }
+.right .foot { justify-content: flex-end; }
+.foot span { white-space: nowrap; }
 .foot .unread { color: var(--post); font-weight: 600; }
+.foot .seen { color: var(--recent); font-weight: 600; }
 #jump { position: absolute; left: 50%; translate: -50%; bottom: calc(16px + env(safe-area-inset-bottom)); background: var(--post-fill); border: 0; color: #fff; font-weight: 600; border-radius: 22px; }
 
 dialog { width: min(420px, calc(100vw - 32px)); max-height: calc(100dvh - 32px); overflow-y: auto; margin: auto; padding: 20px; border: 1px solid var(--line); border-radius: 16px; background: var(--surface); color: var(--ink); }
