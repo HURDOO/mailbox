@@ -157,7 +157,7 @@ test("MCP: 헤더와 본문이 어긋나거나 모르는 버전이면 거절한�
   assert.deepEqual(code(await list({}, { _meta: { [`${META}protocolVersion`]: VERSION } })), [400, -32602]);
   const old = await list({ "mcp-protocol-version": "1900-01-01" }, { _meta: meta("1900-01-01") });
   assert.deepEqual(code(old), [400, -32022]);
-  assert.deepEqual(old.body.error.data, { supported: [VERSION, "2025-11-25", "2025-06-18"], requested: "1900-01-01" });
+  assert.deepEqual(old.body.error.data, { supported: [VERSION, "2025-11-25", "2025-06-18", "2025-03-26"], requested: "1900-01-01" });
   const noHeaders = await call("POST", "/mcp", { key: keys.naru, body: { jsonrpc: "2.0", id: 1, method: "tools/list", params: { _meta: meta() } } });
   assert.deepEqual(code(noHeaders), [400, -32020]);
 
@@ -216,12 +216,12 @@ test("MCP: 큰 본문", async (t) => {
   assert.equal((await muse.read()).body.messages[0].text, "가".repeat(5000));
 });
 
-test("MCP: Origin은 없거나 우리 주소, Claude일 때만 받는다", async (t) => {
+test("MCP: Origin은 없거나 우리 주소, Claude, Gemini일 때만 받는다", async (t) => {
   const { call, keys } = await start(t, { env: { APP_BASE_URL: "https://mailbox.example/" } });
   const status = async (origin, key = keys.naru) =>
     (await client(call, key).rpc("tools/list", {}, { headers: { origin } })).status;
-  for (const origin of ["https://mailbox.example", "https://claude.ai", "https://claude.com"]) assert.equal(await status(origin), 200, origin);
-  for (const origin of ["https://evil.example", "null", "", "http://mailbox.example", "https://claude.ai.evil.example"]) {
+  for (const origin of ["https://mailbox.example", "https://claude.ai", "https://claude.com", "https://gemini.google.com"]) assert.equal(await status(origin), 200, origin);
+  for (const origin of ["https://evil.example", "null", "", "http://mailbox.example", "https://claude.ai.evil.example", "https://google.com"]) {
     assert.equal(await status(origin), 403, origin);
   }
   assert.equal((await call("GET", "/mcp", { headers: { origin: "https://evil.example" } })).status, 403);
@@ -232,7 +232,7 @@ test("MCP: initialize로 시작하는 이전 규격", async (t) => {
   const { call, keys, naru } = await start(t);
   const send = (message, version) => legacy(call, keys.muse, message, version);
   const hello = (protocolVersion) => send({ id: 0, method: "initialize", params: { protocolVersion, capabilities: {}, clientInfo: { name: "t", version: "1" } } }, null);
-  for (const [asked, answered] of [["2025-11-25", "2025-11-25"], ["2025-06-18", "2025-06-18"], ["2025-03-26", "2025-11-25"], ["x", "2025-11-25"]]) {
+  for (const [asked, answered] of [["2025-11-25", "2025-11-25"], ["2025-06-18", "2025-06-18"], ["2025-03-26", "2025-03-26"], ["2024-11-05", "2025-11-25"], ["x", "2025-11-25"]]) {
     const { status, headers, body } = await hello(asked);
     assert.deepEqual([status, body.id, body.result.protocolVersion, body.result.capabilities], [200, 0, answered, { tools: {} }]);
     assert.ok(!("mcp-session-id" in headers));
@@ -245,7 +245,53 @@ test("MCP: initialize로 시작하는 이전 규격", async (t) => {
   assert.equal((await send({ id: 3, method: "tools/list" }, "2025-06-18")).body.result.tools.length, 5);
   assert.deepEqual(code(await send({ id: 4, method: "resources/list" })), [200, -32601]);
   assert.deepEqual(code(await send({ id: 5, method: "tools/list" }, "2024-11-05")), [400, -32022]);
-  assert.deepEqual(code(await send({ id: 6, method: "tools/list" }, null)), [400, -32020]);
+});
+
+test("MCP: 버전 헤더가 없으면 2025-03-26으로 보고 끝까지 답한다", async (t) => {
+  const { call, keys, naru } = await start(t);
+  // 꼭 있어야 하는 것 말고는 아무 헤더도 보내지 않는다. Accept도 없다.
+  const post = (body, headers) => call("POST", "/mcp", { key: keys.muse, body, headers });
+  const send = (message, headers) => post({ jsonrpc: "2.0", ...message }, headers);
+  const hello = await send({ id: 0, method: "initialize", params: { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "t", version: "1" } } });
+  assert.deepEqual([hello.status, hello.body.result.protocolVersion], [200, "2025-03-26"]);
+  for (const method of ["notifications/initialized", "notifications/roots/list_changed", "notifications/nobody_knows"]) {
+    const { status, text } = await send({ method });
+    assert.deepEqual([status, text], [202, ""], method);
+  }
+  for (const headers of [undefined, { "mcp-protocol-version": "2025-03-26" }, { accept: "*/*" }, { accept: "text/event-stream" }]) {
+    const { status, headers: answered, body } = await send({ id: 1, method: "tools/list" }, headers);
+    assert.deepEqual([status, body.result.tools.length], [200, 5]);
+    assert.match(answered["content-type"], /^application\/json/);
+  }
+  const { id } = (await naru.send("muse", "하나")).body;
+  const tool = async (name, args) => JSON.parse((await send({ id: 2, method: "tools/call", params: { name, arguments: args } })).body.result.content[0].text);
+  assert.equal((await tool("read_messages")).messages[0].text, "하나");
+  assert.ok((await tool("send_message", { to: "naru", text: "답", replyTo: id })).id);
+  assert.deepEqual(await tool("ack_messages", { ids: [id] }), { acked: [id] });
+  assert.equal((await naru.read()).body.messages[0].text, "답");
+  for (const header of ["2024-11-05", "x", ""]) {
+    assert.deepEqual(code(await send({ id: 3, method: "tools/list" }, { "mcp-protocol-version": header })), [400, -32022], `헤더가 있는데 틀림: ${header}`);
+  }
+  assert.deepEqual(code(await send({ id: 4, method: "tools/list" }, { "mcp-protocol-version": VERSION })), [400, -32602]);
+});
+
+test("MCP: 2025-03-26에서는 묶어 보낸 것도 받는다", async (t) => {
+  const { call, keys, muse } = await start(t);
+  const post = (body, version) => call("POST", "/mcp", { key: keys.naru, body, headers: version ? { "mcp-protocol-version": version } : {} });
+  const list = { jsonrpc: "2.0", id: 1, method: "tools/list" };
+  const note = { jsonrpc: "2.0", method: "notifications/initialized" };
+  const mixed = [note, list, { jsonrpc: "2.0", id: "b", method: "tools/call", params: { name: "send_message", arguments: { to: "muse", text: "묶음" } } },
+    { jsonrpc: "2.0", id: 3, method: "nothing" }, { jsonrpc: "2.0", id: 4, method: "initialize", params: {} }, 5];
+  for (const version of [undefined, "2025-03-26"]) {
+    const { status, body } = await post(mixed, version);
+    assert.equal(status, 200);
+    assert.deepEqual(body.map(({ id, error }) => [id, error?.code]), [[1, undefined], ["b", undefined], [3, -32601], [4, -32600], [undefined, -32600]]);
+  }
+  assert.equal((await muse.me()).body.unread, 2);
+  const notes = await post([note, note]);
+  assert.deepEqual([notes.status, notes.text], [202, ""]);
+  for (const batch of [[], Array(11).fill(list)]) assert.deepEqual(code(await post(batch)), [400, -32600]);
+  for (const version of ["2025-06-18", "2025-11-25", VERSION]) assert.deepEqual(code(await post([list], version)), [400, -32600], version);
 });
 
 test("MCP: 기록에 열쇠, 글, 초인종 주소를 남기지 않는다", async (t) => {

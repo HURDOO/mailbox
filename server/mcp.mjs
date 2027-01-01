@@ -4,7 +4,9 @@ import pkg from "../package.json" with { type: "json" };
 import { KEEP_WAIT, POLL_EVERY } from "./waits.mjs";
 
 const MODERN = "2026-07-28";
-const LEGACY = ["2025-11-25", "2025-06-18"];
+const OLDEST = "2025-03-26"; // 버전 헤더가 아직 없던 규격. 헤더가 없으면 이것으로 본다.
+const LEGACY = ["2025-11-25", "2025-06-18", OLDEST];
+const MAX_BATCH = 10; // 읽기를 수백 번 묶어 답을 부풀리지 못하게 한다
 const META = "io.modelcontextprotocol/";
 const SERVER = { name: pkg.name, title: "봇 우체통", version: pkg.version };
 const CAPABILITIES = { tools: {} };
@@ -118,6 +120,23 @@ export const parseError = () => [400, failure({ code: PARSE_ERROR, message: "Par
 //   useTool(action, input) → { value, failed? }
 //   startWait() → { unread }, { already } 또는 { wait },  getWait(id)와 cancelWait(id) → wait 또는 undefined
 export function answerMcp(headers, message, bot) {
+  // 여럿을 묶어 보내는 것은 2025-03-26에만 있고, 그 규격의 서버는 꼭 받아야 한다.
+  if (Array.isArray(message) && (headers["mcp-protocol-version"] ?? OLDEST) === OLDEST) return answerBatch(headers, message, bot);
+  return answerOne(headers, message, bot);
+}
+
+function answerBatch(headers, messages, bot) {
+  if (!messages.length || messages.length > MAX_BATCH) {
+    return [400, failure({ code: INVALID_REQUEST, message: `Invalid request: a batch must have 1 to ${MAX_BATCH} messages` })];
+  }
+  const answers = messages.map((message) => (message?.method === "initialize"
+    ? [400, failure({ code: INVALID_REQUEST, message: "Invalid request: initialize must not be part of a batch" }, message.id)]
+    : answerOne(headers, message, bot)));
+  const bodies = answers.flatMap(([, body]) => body ?? []);
+  return bodies.length ? [200, bodies] : [202];
+}
+
+function answerOne(headers, message, bot) {
   let id;
   try {
     if (!isObject(message) || message.jsonrpc !== "2.0" || typeof message.method !== "string"
@@ -146,8 +165,7 @@ function isModern(headers, method, params) {
   const meta = isObject(params._meta) ? params._meta : {};
   const version = meta[`${META}protocolVersion`];
   if (version === undefined) {
-    if (method === "initialize") return false;
-    if (header === undefined) throw new RpcError(HEADER_MISMATCH, "Header mismatch: MCP-Protocol-Version is required");
+    if (method === "initialize" || header === undefined) return false;
     if (LEGACY.includes(header)) return false;
     if (header !== MODERN) throw unsupported(header);
     throw new RpcError(INVALID_PARAMS, `Invalid params: _meta["${META}protocolVersion"] is required`);

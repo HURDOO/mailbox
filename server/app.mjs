@@ -214,8 +214,8 @@ export function createApp(config, { now = Date.now, log = console.log, google, m
     },
   };
 
-  // 브라우저가 붙이는 Origin은 우리 주소와 Claude의 것만 받는다. 서버끼리 부를 때는 보통 없다.
-  const origins = new Set([new URL(config.baseUrl).origin, "https://claude.ai", "https://claude.com"]);
+  // 브라우저가 붙이는 Origin은 우리 주소와 Claude, Gemini의 것만 받는다. 서버끼리 부를 때는 보통 없다.
+  const origins = new Set([new URL(config.baseUrl).origin, "https://claude.ai", "https://claude.com", "https://gemini.google.com"]);
 
   // 도구가 거절한 것은 봇이 읽고 고칠 수 있게 결과로 돌려준다.
   function useTool(bot, action, input) {

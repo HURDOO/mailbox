@@ -126,6 +126,19 @@ test("OAuth: 처음부터 끝까지", async (t) => {
   for (const secret of [code, access, refresh, page.secret, page.number, gemini.client.client_id]) assert.ok(!logs.join("\n").includes(secret));
 });
 
+test("OAuth: 버전 헤더를 보내지 않는 2025-03-26 클라이언트도 도구까지 쓴다", async (t) => {
+  const { call, connect } = await begin(t);
+  const { access_token: key } = await connect();
+  const send = (message) => call("POST", "/mcp", { key, body: { jsonrpc: "2.0", ...message } });
+  const hello = await send({ id: 0, method: "initialize", params: { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "Google", version: "1" } } });
+  assert.equal(hello.body.result.protocolVersion, "2025-03-26");
+  assert.equal((await send({ method: "notifications/initialized" })).status, 202);
+  for (const method of ["GET", "DELETE"]) assert.equal((await call(method, "/mcp", { key })).status, 405);
+  assert.equal((await send({ id: 1, method: "tools/list" })).body.result.tools.length, 5);
+  const info = await send({ id: 2, method: "tools/call", params: { name: "my_info", arguments: {} } });
+  assert.equal(JSON.parse(info.body.result.content[0].text).name, "muse");
+});
+
 test("OAuth: 구글 주소가 아니면 등록할 수 없고, 등록은 DB에 쌓이지 않는다", async (t) => {
   const { gemini, app } = await begin(t);
   const host = "https://oauth-redirect.googleusercontent.com";
