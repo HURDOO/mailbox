@@ -3,6 +3,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { placeOf } from "../server/oauth.mjs";
 import { sleep, start } from "./helpers.mjs";
@@ -434,4 +435,87 @@ test("OAuth: IPv6 꼴로 적힌 IPv4는 주소마다 따로 센다", () => {
   assert.equal(placeOf("::ffff:203.0.113.1"), "203.0.113.1");
   assert.equal(placeOf("203.0.113.1"), "203.0.113.1");
   assert.equal(placeOf("2001:db8:1:2::9"), placeOf("2001:db8:1:2:3::"));
+});
+
+test("다녀감: 열쇠든 토큰이든 도구를 부른 것만 다녀간 것이다", async (t) => {
+  const META = "io.modelcontextprotocol/";
+  const dataDir = mkdtempSync(path.join(tmpdir(), "mailbox-test-"));
+  t.after(() => rmSync(dataDir, { recursive: true }));
+  const server = await begin(t, { dataDir });
+  const { call, clock, keys, connect, bot, view } = server;
+  const access = (await connect()).access_token;
+  const tasks = { extensions: { [`${META}tasks`]: {} } };
+  // 규격마다 다른 겉봉을 씌운다.
+  const as = (key, version) => (method, params = {}, message = { id: 1 }) => call("POST", "/mcp", version === "2026-07-28" ? {
+    key, headers: { "mcp-protocol-version": version, "mcp-method": method, ...((params.name ?? params.taskId) && { "mcp-name": params.name ?? params.taskId }) },
+    body: { jsonrpc: "2.0", method, ...message, params: { _meta: { [`${META}protocolVersion`]: version, [`${META}clientCapabilities`]: tasks }, ...params } },
+  } : { key, headers: version ? { "mcp-protocol-version": version } : {}, body: { jsonrpc: "2.0", method, params, ...message } });
+  const tool = (name, args = {}) => ["tools/call", { name, arguments: args }];
+  const quiet = [
+    ["initialize", { protocolVersion: "2025-11-25" }], ["server/discover"], ["ping"], ["tools/list"],
+    ["notifications/initialized", {}, {}], [...tool("my_info"), {}], tool("nothing"), tool("my_info", []), ["tasks/get", { taskId: "none" }],
+  ];
+  const ways = [keys.muse, access].flatMap((key) => ["2026-07-28", "2025-11-25", "2025-03-26", null].map((version) => [key, version]));
+
+  const { rev } = (await view()).body;
+  for (const way of ways) for (const message of quiet) await as(...way)(...message);
+  assert.equal((await bot("muse")).seenAt, null, "온 적 없는 봇은 그대로다");
+  assert.equal((await view()).body.rev, rev, "화면도 깨우지 않는다");
+
+  for (const way of ways) {
+    const send = as(...way);
+    for (const message of [
+      tool("my_info"), tool("read_messages"), tool("send_message", { to: "nobody", text: "글" }), tool("ack_messages", { ids: [] }), tool("wait_for_message"),
+    ]) {
+      clock.offset += MINUTE;
+      const before = (await bot("muse")).seenAt;
+      for (const each of quiet) await send(...each);
+      assert.equal((await bot("muse")).seenAt, before);
+      assert.equal((await send(...message)).status, 200);
+      assert.ok((await bot("muse")).seenAt >= before + MINUTE, `${way[1]} ${message[1].name}`);
+    }
+  }
+
+  // 읽지 않은 말이 있어 바로 답한 기다리기도 도구를 쓴 것이다. 연결과 목록은 읽음 상태를 바꾸지 않는다.
+  clock.offset += 10 * MINUTE;
+  await server.naru.send("muse", "글");
+  const before = (await bot("muse")).seenAt;
+  const send = as(keys.muse, "2026-07-28");
+  await send("tools/list");
+  assert.equal((await bot("muse")).seenAt, before);
+  await send(...tool("wait_for_message"));
+  assert.ok((await bot("muse")).seenAt > before);
+  const [{ seenAt, ackedAt }] = (await server.naru.me()).body.sent;
+  assert.deepEqual([seenAt, ackedAt], [null, null]);
+
+  // 연결만 한 봇은 DB에도 방문이 없다.
+  await as(keys.pickle, "2025-11-25")("initialize");
+  await as(keys.pickle, "2026-07-28")("tools/list");
+  await server.app.close();
+  const db = new DatabaseSync(path.join(dataDir, "mailbox.sqlite3"));
+  assert.deepEqual(db.prepare("SELECT bot FROM visits ORDER BY bot").all().map((row) => row.bot), ["muse", "naru"]);
+  db.close();
+});
+
+test("다녀감: 기다리는 작업을 물어보러 온 것은 지금처럼 다녀간 것이다", async (t) => {
+  const { call, clock, keys, naru, bot } = await startWithOwner(t).then((server) => ({
+    ...server, bot: async () => (await server.view()).body.bots.find(({ name }) => name === "muse"),
+  }));
+  const META = "io.modelcontextprotocol/";
+  const send = async (method, params) => (await call("POST", "/mcp", {
+    key: keys.muse, headers: { "mcp-protocol-version": "2026-07-28", "mcp-method": method, "mcp-name": params.name ?? params.taskId },
+    body: { jsonrpc: "2.0", id: 1, method, params: {
+      _meta: { [`${META}protocolVersion`]: "2026-07-28", [`${META}clientCapabilities`]: { extensions: { [`${META}tasks`]: {} } } }, ...params,
+    } },
+  })).body.result;
+  const { taskId } = await send("tools/call", { name: "wait_for_message" });
+  for (const status of ["working", "completed"]) {
+    clock.offset += MINUTE;
+    const { seenAt, bellAt } = await bot();
+    if (status === "completed") await naru.send("muse", "글");
+    assert.equal((await send("tasks/get", { taskId })).status, status);
+    const after = await bot();
+    assert.ok(after.seenAt >= seenAt + MINUTE);
+    assert.deepEqual([after.waiting, after.bellAt > bellAt], status === "working" ? [true, true] : [false, false]);
+  }
 });

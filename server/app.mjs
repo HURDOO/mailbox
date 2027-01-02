@@ -70,11 +70,16 @@ export function createApp(config, { now = Date.now, log = console.log, google, m
   const bearerOf = (req) => /^Bearer ([\x21-\x7e]+)$/i.exec(req.headers.authorization ?? "")?.[1];
 
   // 봇의 열쇠는 어디서나, OAuth의 토큰은 /mcp에서만 통한다. /mcp만 byToken을 준다.
-  function authenticate(req, context, byToken = () => null, failed = keyFailed) {
+  function identify(req, context, byToken = () => null, failed = keyFailed) {
     const key = bearerOf(req);
     const bot = key && (bots.byKey(key) ?? byToken(key));
     if (!bot) throw failed(req);
     context.bot = bot.name;
+    return bot;
+  }
+
+  function authenticate(req, context) {
+    const bot = identify(req, context);
     visit(bot);
     changed();
     return bot;
@@ -252,22 +257,26 @@ export function createApp(config, { now = Date.now, log = console.log, google, m
   // 물어보러 온 것은 초인종을 누르러 온 것과 같다. 다음에 물어볼 때까지 기다리는 것으로 본다.
   function showWait(bot, wait) {
     if (wait) {
-      const wasWaiting = isWaiting(bot);
-      if (!wait.outcome) visit(bot, true);
+      visit(bot, !wait.outcome);
       bot.bellUntil = wait.outcome ? 0 : now() + POLL_GAP;
-      if (isWaiting(bot) !== wasWaiting) changed();
+      changed();
     }
     return wait;
   }
 
+  // 커넥터는 봇이 쓰지 않아도 연결하고 도구 목록을 받으러 온다. 도구를 부른 것만 다녀간 것으로 친다.
   const serve = (bot, connected) => ({
     useTool(action, input) {
+      visit(bot);
+      changed();
       const result = useTool(bot, action, input);
       // 초인종 주소는 봇의 열쇠에서 나와 연결을 끊어도 통하므로, OAuth로 이은 쪽에는 주지 않는다.
       if (connected && action === "me") delete result.value.bell;
       return result;
     },
     startWait() {
+      visit(bot);
+      changed();
       const result = waits.start(bot);
       showWait(bot, result.wait);
       return result;
@@ -283,7 +292,7 @@ export function createApp(config, { now = Date.now, log = console.log, google, m
     if (req.method === "HEAD" && req.headers.authorization === undefined) throw mcpUnauthorized(req);
     if (req.method !== "POST") throw new HttpError(405, "method_not_allowed", {}, { allow: "POST" });
     const byToken = (token) => oauth.byAccess(token);
-    const bot = authenticate(req, context, byToken, mcpFailed);
+    const bot = identify(req, context, byToken, mcpFailed);
     let body;
     try {
       body = await readBody(req, MAX_MCP_BODY);
